@@ -2,20 +2,65 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src 'self' https://www.googleapis.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com/gsi/; img-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Teacher's Pet</title>
-<style>
-:root{color-scheme:light dark}
-body{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;font:18px/1.5 system-ui,sans-serif}
-h1{margin:0;font-size:28px}
-p{margin:0}
-small{opacity:.7}
-</style>
+<link rel="stylesheet" href="page.css">
 </head>
 <body>
+<main id="home">
+<header>
 <h1>Teacher's Pet</h1>
-<p>This page loads on this device. Sign-in comes next.</p>
-<small>Teacher's Pet · Published: Dec 24, 2026 · © 2026 DadBot42</small>
+<p class="warn">Test page. Type made-up things only: no student names, no grades.</p>
+</header>
+
+<section>
+<h2>1. Sign in</h2>
+<p id="who" role="status">Not signed in.</p>
+<div class="row"><button id="signin" class="main" disabled>Sign in with Google</button><button id="signout" hidden>Sign out</button></div>
+</section>
+
+<section>
+<h2>2. One note on every device</h2>
+<label for="note">A made-up note</label>
+<textarea id="note" rows="3" maxlength="2000" placeholder="For example: blue elephant 12"></textarea>
+<div class="row"><button id="save" class="main" disabled>Save to Drive</button><button id="read" disabled>Read from Drive</button></div>
+<p id="notesay" role="status">Sign in first.</p>
+<div id="newer" hidden>
+<p><strong>In Drive now:</strong></p>
+<p id="newertext"></p>
+<button id="usenewer">Use this one (replaces what is in the box)</button>
+</div>
+</section>
+
+<section>
+<h2>3. The program from Drive</h2>
+<ul id="programs"></ul>
+<p id="progsay" role="status"></p>
+<details>
+<summary>Put a program file in Drive (once, on the home PC)</summary>
+<p>Choose both files in the program folder on the home PC.</p>
+<input type="file" id="file" multiple accept=".tpz" aria-label="Program files" disabled>
+</details>
+<p><button id="forget">Remove the copies kept on this device</button></p>
+</section>
+
+<section>
+<h2>What happened</h2>
+<ol id="log"></ol>
+</section>
+<footer>Teacher's Pet · Published: <span id="pub"></span> · © 2026 DadBot42</footer>
+</main>
+
+<div id="stage" hidden>
+<div id="strip"><span id="striptext">Test: made-up data only. What you type in it stays on this device for now.</span><button id="close">Close</button></div>
+<iframe id="frame" title="Program"></iframe>
+</div>
+<script src="program.js"></script>
+<script src="page.js"></script>
 </body>
 </html>
