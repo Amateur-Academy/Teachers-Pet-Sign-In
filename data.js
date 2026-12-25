@@ -74,7 +74,9 @@ function same(p,a,b){if(a===b)return true;if(a==null||b==null)return false;const
   if(fileOf(p)==='state')return!!prog&&prog.same(a,b);
   for(const o of[x,y]){delete o.u;delete o.at;if(typeof o.j==='string')try{o.j=JSON.parse(o.j);if(o.j)delete o.j.u;}catch{}}return deep(x,y);}
 // Two sides that can be joined without a question: songs by their time, pen settings and the backup note by the newer one
-function join(p,m,t,was){if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
+function join(p,m,t,was){
+  if(/\/sheetlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);return JSON.parse(a.j).id===JSON.parse(b.j).id?((+b.u||0)>(+a.u||0)?t:m):null;}catch{return null;}}   // the same workbook: the newer note
+  if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
   if(/\/(amateurpdf|autobackup|home|amateurpdf\/meta\/moved)$/.test(p)){const at=o=>{if(o.at)return+o.at;try{const j=JSON.parse(o.j);return Math.max(+j.at||0,+j.tAt||0);}catch{return 0;}};return at(y)>at(x)?t:m;}return null;}
 
 // ---- One file

@@ -59,9 +59,9 @@ function fail(e,id){const m=e instanceof Say?e.message:navigator.onLine===false?
 
 // ---- Drive
 async function api(url,o={}){
-  if(!signedIn()){drop();throw new Say('Sign in first.');}
+  if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}
   const r=await fetch(url,{...o,headers:{...(o.headers||{}),authorization:'Bearer '+token}});
-  if(r.status===401){drop();throw new Say('Google wants you to sign in again.');}
+  if(r.status===401){drop();throw Object.assign(new Say('Google wants you to sign in again.'),{code:'sign'});}
   if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st});}
   return r;
 }
@@ -100,9 +100,50 @@ const DATA=window.TP_DATA({SPACE,FOLDER,REAL,device,signedIn,until:()=>until,why
 document.addEventListener('visibilitychange',()=>{paint();if(document.hidden)setTimeout(DATA.again,300);else DATA.again();});
 addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
 
+// ---- The gradebook workbook and the backup files (plan 5.15): the few calls Teacher's Pet makes, by the tool names it knows; everything else is refused.
+// Files are found by our marks, never by name or place: tpg=book (the workbook), tpb=<day> or 'hand' (a backup)
+const SHEETS='https://sheets.googleapis.com/v4/spreadsheets/',GINFO='id,name,parents,webViewLink,trashed,createdTime,modifiedTime,size';
+const oops=(code,m)=>Object.assign(new Say(m),{code});
+const asFile=f=>({id:f.id,title:f.name,parentId:(f.parents||[])[0],viewUrl:f.webViewLink,createdTime:f.createdTime,modifiedTime:f.modifiedTime,fileSize:f.size});
+const marked=async(k,v)=>(await one(await api(API+'?'+new URLSearchParams({q:`appProperties has { key='tps' and value='${SPACE}' } and appProperties has { key='${k}' and value='${v}' } and trashed=false`,orderBy:'createdTime',pageSize:'10',fields:`files(${GINFO})`})))).files;
+const BACKUP=/^Teachers-Pet-backup-(\d{4}-\d\d-\d\d)(-\d{4})?-page\.json$/;
+async function search(q){let m;
+  if(/^title = 'Teacher\\'s Pet' and mimeType = 'application\/vnd\.google-apps\.folder'/.test(q))return[{id:'root',title:FOLDER}];
+  if(m=/^title = '(Grades|Backups)' and parentId = 'root' and /.exec(q))return[{id:await DATA.folder(m[1]==='Grades'?'Gradebook':'Backups'),title:m[1]}];
+  if(/^parentId = '[^']+' and mimeType = 'application\/vnd\.google-apps\.spreadsheet'/.test(q)||/^\(title contains 'Teacher\\'s Pet Data'/.test(q))return(await marked('tpg','book')).map(asFile);
+  if((m=/^title = '([^']+)'$/.exec(q))&&(m=BACKUP.exec(m[1]))&&!m[2])return(await marked('tpb',m[1])).map(asFile);
+  throw oops('not_available','This search is not there in this version.');}
+async function create(a){const b=BACKUP.exec(a.title||'');
+  if(b&&a.contentMimeType==='application/json')return asFile(await send(null,{name:a.title,parents:[await DATA.folder('Backups')],appProperties:{tps:SPACE,tpb:b[2]?'hand':b[1]}},new Blob([a.textContent],{type:'application/json'})));
+  if(a.contentMimeType!=='text/csv')throw oops('not_available','This file is not made in this version.');
+  // One workbook, not two: asked before and after making it. Two devices in the same second: the oldest counts, the other is left alone
+  const was=(await marked('tpg','book'))[0];if(was)return asFile(was);
+  const f=await one(await api(API+'?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:a.title,mimeType:'application/vnd.google-apps.spreadsheet',parents:[await DATA.folder('Gradebook')],appProperties:{tps:SPACE,tpg:'book'}})}));
+  return asFile((await marked('tpg','book'))[0]||f);}
+// One request to Sheets at a time (Google counts them per minute); told to slow down, it waits longer each time
+let row=Promise.resolve();
+const sheet=(path,o)=>{const go=async()=>{for(let w=2000;;w*=2)try{return await one(await api(SHEETS+path,o));}catch(e){if(e.status!==429)throw e;if(w>32000)throw oops('rate_limited','Too many requests.');await new Promise(r=>setTimeout(r,w));}},r=row.then(go);row=r.catch(()=>{});return r;};
+const sent=(method,b)=>({method,headers:{'content-type':'application/json'},body:JSON.stringify(b)});
+const TOOLS={
+  'Google Drive search_files':async a=>({files:await search(String(a.query))}),
+  'Google Drive get_file_metadata':async a=>asFile(await one(await api(API+'/'+enc(a.fileId)+'?fields='+GINFO))),
+  'Google Drive create_file':create,
+  'Google Drive update_file':async a=>{if(Object.keys(a).some(k=>k!=='fileId'&&k!=='parentId'))throw oops('not_available','This change is not there in this version.');return{id:a.fileId};},   // the workbook is made in its folder already
+  'Google Sheets get_spreadsheet':async a=>{const q=new URLSearchParams({fields:[].concat(a.fields).join(',')});for(const r of a.ranges||[])q.append('ranges',r);if(a.includeGridData)q.set('includeGridData','true');
+    // Sheets answers for a file in the bin too, so Drive is asked first
+    if(!a.ranges&&(await one(await api(API+'/'+enc(a.spreadsheetId)+'?fields=trashed'))).trashed)throw oops('trashed','The workbook is in the bin of Google Drive.');
+    return sheet(enc(a.spreadsheetId)+'?'+q);},
+  'Google Sheets get_values':a=>sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)),
+  'Google Sheets update_values':a=>sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+'?valueInputOption=USER_ENTERED',sent('PUT',{values:a.values})),
+  'Google Sheets update_spreadsheet':a=>sheet(enc(a.spreadsheetId)+':batchUpdate',sent('POST',{requests:a.requests}))};
+async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&TOOLS[server+' '+tool];if(!f)throw oops('not_available',tool+' is not there in this version.');
+  try{return await f(a||{});}catch(e){if(e&&e.code&&e instanceof Say)throw e;
+    if(e&&e.status===404)throw oops('tool_error','not found (404)');if(e&&e.status)throw oops(e.status>=500?'server_unavailable':'tool_error',e.message);
+    throw oops('server_unavailable',navigator.onLine===false?'No internet.':'Google did not answer.');}}
+
 // ---- What the program in the frame may call (tools/one-page/host.js passes it on). No token in it.
 let told=null,frameHas=false;
-window.TP_HOST={...DATA.calls,real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
+window.TP_HOST={...DATA.calls,mcp,good:ms=>signedIn()&&until-Date.now()>ms,real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
   on(f){told=f;frameHas=true;},ready(p){DATA.attach(p);},
   signIn:()=>signIn(),close:()=>close(),signOut:async()=>{if(await close())signOut();},
   // the numbers of a backup file did not agree: this device is emptied and takes what Drive has at the next opening
