@@ -46,8 +46,9 @@ const get=async p=>{const o=await tx(['docs'],'readonly',D=>rq(D.get(p)));if(o)r
   if(/\/snaps\/parts\//.test(p)){await pullSnap(fileOf(p));const q=await tx(['docs'],'readonly',D=>rq(D.get(p)));return q?q.j:null;}return null;};
 const list=async p=>(await tx(['docs'],'readonly',D=>rq(D.getAll(IDBKeyRange.bound(p+'/',p+'/\uffff'))))).filter(o=>o.j!=null&&!o.p.slice(p.length+1).includes('/')).map(o=>[o.p.slice(p.length+1),o.j]);
 // Songs go to Drive (the program sends them as text); open PDFs and photos stay on this device for now
-const up=(b,type)=>track(async()=>{const id='a'+uid();await tx(['blobs'],'readwrite',B=>B.put({id,type,b,up:/^text\/plain/.test(type)?'':'here'}));kick(1500);return id;});
-const drop=id=>track(async()=>{await tx(['blobs'],'readwrite',async B=>{const o=await rq(B.get(id));if(o&&o.up==='here')B.delete(id);else B.put({id,type:'',b:null,up:o?o.up:'?',del:1});});kick(3000);});
+let more=false;   // a song came or went while a round was running: one more round
+const up=(b,type)=>track(async()=>{more=true;const id='a'+uid();await tx(['blobs'],'readwrite',B=>B.put({id,type,b,up:/^text\/plain/.test(type)?'':'here'}));kick(1500);return id;});
+const drop=id=>track(async()=>{more=true;await tx(['blobs'],'readwrite',async B=>{const o=await rq(B.get(id));if(o&&o.up==='here')B.delete(id);else B.put({id,type:'',b:null,up:o?o.up:'?',del:1});});kick(3000);});
 async function blob(id){const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));if(o&&o.b&&!o.del)return{b:o.b,type:o.type};if(!X.signedIn()||!/^a[a-z0-9]+$/.test(id))return null;
   const r=(await X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and appProperties has { key='tpa' and value='${id}' } and trashed=false`))[0];return r?{b:await(await X.body(r.id)).arrayBuffer(),type:'text/plain'}:null;}
 
@@ -81,7 +82,7 @@ function joinPrefs(a,b,w){const[A,B,W]=[a,b,w].map(o=>flat(o.prefs)),kt={},prefs
   if(n)prefs['inkpad-settings']=JSON.stringify(set);return{...b,prefs,kt,at:Math.max(+a.at||0,+b.at||0)};}
 // Two sides that can be joined without a question: songs by their time, pen settings choice by choice, the backup note by the newer one
 function join(p,m,t,was){
-  if(/\/sheetlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);return JSON.parse(a.j).id===JSON.parse(b.j).id?((+b.u||0)>(+a.u||0)?t:m):null;}catch{return null;}}   // the same workbook: the newer note
+  if(/\/sheetlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);const x=JSON.parse(a.j),y=JSON.parse(b.j),d=(+y.lk||0)-(+x.lk||0);return d?(d>0?t:m):x.id===y.id?((+b.u||0)>(+a.u||0)?t:m):null;}catch{return null;}}   // the link set last; the same one: the newer note
   if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);
   if(/\/amateurpdf$/.test(p)){const w=JSON.parse(was),ob=o=>o&&o.prefs&&typeof o.prefs==='object';if(ob(x)&&ob(y)&&ob(w))return JSON.stringify(joinPrefs(x,y,w));}
   if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
@@ -163,7 +164,9 @@ async function merge(f,r0,L){
 // One at a time out of the database: a whole library of songs at once (about 95 MB) is a lot for an iPad
 const songIds=()=>tx(['blobs'],'readonly',B=>rq(B.getAllKeys())),song=id=>tx(['blobs'],'readonly',B=>rq(B.get(id)));
 let left='';   // how far the songs are, for the button on the bar
-async function songsUp(){const ids=await songIds();let i=0;try{for(const id of ids){i++;const o=await song(id);if(!o||o.up||o.del||!o.b)continue;
+// Only what really goes up is counted: not the parts that are there already, nor those on their way out
+async function songsUp(){const ids=[];for(const id of await songIds()){const o=await song(id);if(o&&!o.up&&!o.del&&o.b)ids.push(id);}
+  let i=0;try{for(const id of ids){i++;const o=await song(id);if(!o||o.up||o.del||!o.b)continue;
     left=ids.length>2?i+'/'+ids.length:'';paint();
     const was=o.tried?(await X.find(`appProperties has { key='tpa' and value='${o.id}' } and trashed=false`))[0]:null;await tx(['blobs'],'readwrite',B=>B.put({...o,tried:1}));
     const r=was&&+was.size===o.b.byteLength?was:await X.put(was?was.id:null,was?{}:{name:'song-part-'+o.id+'.txt',parents:[await folder('Files')],appProperties:mark({tpa:o.id})},new Blob([o.b],{type:'text/plain'}));
@@ -180,10 +183,11 @@ const holding=()=>!!held&&!held.sent;
 async function hold(want){while(busy)await busy;await quiet();if(!X.signedIn()||!checked||waits.size||err||(await dirtyFiles()).size||holding())return false;
   await putHold({f:HOLD,at:Date.now(),want});clearTimeout(tm);tm=0;return true;}
 // Everything in Drive read again and compared with the notes here, note by note. Snapshots are left out: they don't change.
+// The state: what counts as no change in a save is no difference here either (its time, when the last backup was made); such a note is never sent, so it could never become equal
 async function readBack(){const all=await known(),docs={},parts={},bad=new Set(),F=new Map();
   for(const r of all){const f=r.appProperties.tpf,a=r.appProperties.tpa;if(a)parts[a]=+r.size||0;if(f&&!f.startsWith('snap-')&&!F.has(f))F.set(f,r);}
   for(const[f,r]of F){const T=notes(f,(await read(r)).d),D=await docsOf(f);
-    for(const p of new Set([...D.keys(),...Object.keys(T)])){const o=D.get(p),j=o?o.j:null,t=T[p]??null;if((o&&o.d)||(j==null)!==(t==null)||(j!=null&&!deep(JSON.parse(j),JSON.parse(t))))bad.add(f);if(t!=null)docs[p]=t;}}
+    for(const p of new Set([...D.keys(),...Object.keys(T)])){const o=D.get(p),j=o?o.j:null,t=T[p]??null;if(f==='state'&&prog&&j!=null&&t!=null?!same(p,j,t):(o&&o.d)||(j==null)!==(t==null)||(j!=null&&!deep(JSON.parse(j),JSON.parse(t))))bad.add(f);if(t!=null)docs[p]=t;}}
   for(const o of await tx(['docs'],'readonly',D=>rq(D.getAll())))if(o.f[0]!=='~'&&!o.f.startsWith('snap-')&&o.j!=null&&!F.has(o.f))bad.add(o.f);
   return{docs,parts,bad:[...bad].map(name)};}
 async function toDrive(){if(!held)return{why:'none'};if(!X.signedIn())return{why:'sign'};if(!ready())return{why:'wait'};
@@ -212,9 +216,9 @@ async function look(){if(looking||busy||tm||holding()||document.hidden||navigato
   }catch(e){}finally{looking=false;}}
 const ready=()=>!!prog&&prog.ready();
 async function dirtyFiles(){const s=new Set();for(const o of await tx(['docs'],'readonly',D=>rq(D.getAll())))if(o.d&&!(fileOf(o.p)==='state'&&o.was!=null&&prog&&same(o.p,o.was,o.j)))s.add(o.f);return s;}
-function round(first){if(busy)return busy.then(()=>{if(dirtyN)kick(300);});clearTimeout(tm);tm=0;if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
+function round(first){if(busy)return busy.then(()=>{if(dirtyN||more)kick(300);});clearTimeout(tm);tm=0;if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
   busy=(async()=>{const stops=[];try{await getHold();paint();if(holding())return;
-      for(let i=0;i<5;i++){again=later=false;stops.length=0;await songsUp();
+      for(let i=0;i<5;i++){again=later=more=false;stops.length=0;await songsUp();
         const all=await known(),R=new Map();for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
         const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
         for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
