@@ -152,12 +152,16 @@ async function merge(f,r0,L){
 }
 
 // ---- Songs
-async function songsUp(){for(const o of await tx(['blobs'],'readonly',B=>rq(B.getAll()))){if(o.up||o.del||!o.b)continue;
+// One at a time out of the database: a whole library of songs at once (about 95 MB) is a lot for an iPad
+const songIds=()=>tx(['blobs'],'readonly',B=>rq(B.getAllKeys())),song=id=>tx(['blobs'],'readonly',B=>rq(B.get(id)));
+let left='';   // how far the songs are, for the button on the bar
+async function songsUp(){const ids=await songIds();let i=0;try{for(const id of ids){i++;const o=await song(id);if(!o||o.up||o.del||!o.b)continue;
+    left=ids.length>2?i+'/'+ids.length:'';paint();
     const was=o.tried?(await X.find(`appProperties has { key='tpa' and value='${o.id}' } and trashed=false`))[0]:null;await tx(['blobs'],'readwrite',B=>B.put({...o,tried:1}));
     const r=was&&+was.size===o.b.byteLength?was:await X.put(was?was.id:null,was?{}:{name:'song-part-'+o.id+'.txt',parents:[await folder('Files')],appProperties:mark({tpa:o.id})},new Blob([o.b],{type:'text/plain'}));
-    await tx(['blobs'],'readwrite',async B=>{const q=await rq(B.get(o.id));B.put({...q,b:q.del?null:q.b,up:r.id});});}}
+    await tx(['blobs'],'readwrite',async B=>{const q=await rq(B.get(o.id));B.put({...q,b:q.del?null:q.b,up:r.id});});}}finally{left='';}}
 async function songsDown(all){const D=await docsOf('sounds');if([...D.values()].some(o=>o.d))return;   // an old song goes only after the new list is in Drive
-  for(const o of await tx(['blobs'],'readonly',B=>rq(B.getAll()))){if(o.del){const id=o.up&&o.up!=='?'?o.up:(all.find(x=>x.appProperties.tpa===o.id)||{}).id;if(id)await X.trash(id);await tx(['blobs'],'readwrite',B=>B.delete(o.id));}
+  for(const k of await songIds()){const o=await song(k);if(!o)continue;if(o.del){const id=o.up&&o.up!=='?'?o.up:(all.find(x=>x.appProperties.tpa===o.id)||{}).id;if(id)await X.trash(id);await tx(['blobs'],'readwrite',B=>B.delete(o.id));}
     else if(o.up&&o.up!=='here'&&o.b)await tx(['blobs'],'readwrite',B=>B.delete(o.id));}}
 
 // ---- A backup file was read on this device (moving over, plan 5.5). Nothing of it goes to Drive before the user has compared the numbers:
@@ -213,7 +217,7 @@ function round(first){if(busy)return busy.then(()=>{if(dirtyN)kick(300);});clear
 
 // ---- What the pill shows
 function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.until()});
-  if(sending)return s('wait','Saving…','The backup file goes to Google Drive, then it is read back and compared.');
+  if(sending)return s('wait','Saving…'+(left&&' '+left),'The backup file goes to Google Drive, then it is read back and compared.'+(left&&' Sound files: part '+left+'.'));
   if(holding())return s('hold','Check the backup','The data from the backup file is on this device only. Compare the numbers, then save it to Google Drive.');
   if(waits.size)return s('ask',[...waits.values()].some(w=>w.kind==='both')?'Two versions: choose':'Not saved: tap','');
   if(err==='newer')return s('bad','Close and reopen','Drive has data of a newer Teacher\'s Pet. Nothing is read or saved until this one is closed and opened again.');
@@ -222,7 +226,7 @@ function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.unt
   if(err)return s('bad','Not saved',err==='odd'?'A file in Google Drive can\'t be read. Nothing is saved over it.':err==='full'?'This device has no room left.':'Google Drive does not answer. Your work is on this device; it tries again by itself.');
   if(busy&&!checked)return s('wait','Checking…','');
   if(held&&!n)return s('hold','Check Drive','The data from the backup file is in Google Drive, but not all of it was compared yet.');
-  return n?s('wait','Not saved yet','It goes to Google Drive in a moment.'):s('ok','Saved',savedAt?'':'Nothing new to save.');}
+  return n?s('wait','Not saved yet','It goes to Google Drive in a moment.'+(left&&' Sound files: part '+left+'.')):s('ok','Saved',savedAt?'':'Nothing new to save.');}
 const paint=()=>X.changed(state());
 
 return{folder,fileOf,name,state,paint,kick,round,dirtyFiles,
