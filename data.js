@@ -72,11 +72,19 @@ const fileRec=async f=>await tx(['files'],'readonly',F=>rq(F.get(f)))||{f};
 const deep=(a,b)=>{if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;const K=Object.keys(a),L=Object.keys(b);return K.length===L.length&&K.every(k=>k in b&&deep(a[k],b[k]));};
 function same(p,a,b){if(a===b)return true;if(a==null||b==null)return false;const x=JSON.parse(a),y=JSON.parse(b);
   if(fileOf(p)==='state')return!!prog&&prog.same(a,b);
-  for(const o of[x,y]){delete o.u;delete o.at;if(typeof o.j==='string')try{o.j=JSON.parse(o.j);if(o.j)delete o.j.u;}catch{}}return deep(x,y);}
-// Two sides that can be joined without a question: songs by their time, pen settings and the backup note by the newer one
+  for(const o of[x,y]){delete o.u;delete o.at;delete o.kt;if(typeof o.j==='string')try{o.j=JSON.parse(o.j);if(o.j)delete o.j.u;}catch{}}return deep(x,y);}
+// Pen settings, bars and tool bags: each choice by itself. Changed on one device only: that one; on both: the newer (kt = when, else the whole note's time).
+const flat=o=>{const r={};for(const k in o){let j=null;if(k==='inkpad-settings')try{j=JSON.parse(o[k]);}catch{}if(j&&typeof j==='object'&&!Array.isArray(j))for(const q in j)r[k+'/'+q]=JSON.stringify(j[q]);else r[k]=o[k];}return r;};
+function joinPrefs(a,b,w){const[A,B,W]=[a,b,w].map(o=>flat(o.prefs)),kt={},prefs={},set={},at=(o,k)=>+(o.kt&&o.kt[k])||+o.at||0;let n=0;
+  for(const k of new Set([...Object.keys(A),...Object.keys(B)])){const mine=B[k]===W[k]||(A[k]!==W[k]&&at(a,k)>at(b,k)),v=mine?A[k]:B[k];kt[k]=at(mine?a:b,k);if(v==null)continue;
+    const i=k.indexOf('/');if(i<0)prefs[k]=v;else{set[k.slice(i+1)]=JSON.parse(v);n++;}}
+  if(n)prefs['inkpad-settings']=JSON.stringify(set);return{...b,prefs,kt,at:Math.max(+a.at||0,+b.at||0)};}
+// Two sides that can be joined without a question: songs by their time, pen settings choice by choice, the backup note by the newer one
 function join(p,m,t,was){
   if(/\/sheetlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);return JSON.parse(a.j).id===JSON.parse(b.j).id?((+b.u||0)>(+a.u||0)?t:m):null;}catch{return null;}}   // the same workbook: the newer note
-  if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
+  if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);
+  if(/\/amateurpdf$/.test(p)){const w=JSON.parse(was),ob=o=>o&&o.prefs&&typeof o.prefs==='object';if(ob(x)&&ob(y)&&ob(w))return JSON.stringify(joinPrefs(x,y,w));}
+  if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
   if(/\/(amateurpdf|autobackup|home|amateurpdf\/meta\/moved)$/.test(p)){const at=o=>{if(o.at)return+o.at;try{const j=JSON.parse(o.j);return Math.max(+j.at||0,+j.tAt||0);}catch{return 0;}};return at(y)>at(x)?t:m;}return null;}
 
 // ---- One file
