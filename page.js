@@ -145,9 +145,11 @@ async function open(p){
     // The newest first; the one before it is only good enough while Drive has not caught up, or without internet.
     if(h!==p.sha256[0]&&signedIn()){
       try{const d=await find('program-'+p.id);inDrive[p.id]=d;
-        if(d){const b=await(await api(API+'/'+encodeURIComponent(d.id)+'?alt=media')).arrayBuffer();lap('download');const x=await sha(b);
+        if(d){let b,x;
+          for(let i=0;i<3;i++){try{b=await(await api(API+'/'+encodeURIComponent(d.id)+'?alt=media')).arrayBuffer();x=await sha(b);if(p.sha256.includes(x))break;}catch(e){if(i===2||!signedIn())throw e;}}   // a download can arrive cut off: once more, before it counts as a wrong file
+          lap('download');if(!x)throw new Say('Google Drive does not answer.');
           if(p.sha256.includes(x)){if(!buf||x===p.sha256[0]){buf=b;h=x;where='Drive';}}
-          else if(!buf)throw new Say('Not opened: the file in Drive is not the one this page expects.');
+          else if(!buf)throw new Say('Not opened: the file in Drive is not the one this page expects ('+b.byteLength+' of '+d.size+' bytes came).');
         }}catch(e){if(!buf)throw e;}
     }
     if(!await hold())throw new Say("Teacher's Pet is already open in another tab or window. Use that one, or close it first.");

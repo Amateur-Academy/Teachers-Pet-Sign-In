@@ -155,18 +155,29 @@ async function songsDown(all){const D=await docsOf('sounds');if([...D.values()].
     else if(o.up&&o.up!=='here'&&o.b)await tx(['blobs'],'readwrite',B=>B.delete(o.id));}}
 
 // ---- Rounds, one at a time
-let busy=null,again=false,later=false,tm=0,tries=0,err='',savedAt=0,checked=0,dirtyN=-1;
-function kick(ms){clearTimeout(tm);tm=setTimeout(()=>round().catch(()=>{}),ms);}
+let busy=null,again=false,later=false,tm=0,laters=0,tries=0,err='',savedAt=0,checked=0,dirtyN=-1;
+function kick(ms){clearTimeout(tm);tm=setTimeout(()=>{tm=0;round().catch(()=>{});},ms);}
+// A device that lies open and untouched: every 30 seconds one look at the list of files, and a round only when Drive has something this device has not seen.
+// Not while hidden, signed out, without internet, or while a round or a retry is on its way. It never asks Google for a new pass.
+let every=0,looking=false,seen='';
+async function look(){if(looking||busy||tm||document.hidden||navigator.onLine===false||!X.signedIn()||!ready())return;looking=true;
+  try{const R=new Map();for(const r of await known()){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}
+    const L=new Map((await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>[x.f,x])),n=[];
+    for(const[f,r]of R){const l=L.get(f);if(!l||l.id!==r.id||l.base!==r.headRevisionId)n.push(f+' '+r.id+' '+r.headRevisionId);}
+    for(const[f,l]of L)if(l.id&&!R.has(f))n.push(f+' gone');
+    const k=n.sort().join();if(!k){seen='';return;}if(k===seen||busy||tm||!ready())return;   // seen before: it waits for the user's answer
+    await round();seen=err?'':k;
+  }catch(e){}finally{looking=false;}}
 const ready=()=>!!prog&&prog.ready();
 async function dirtyFiles(){const s=new Set();for(const o of await tx(['docs'],'readonly',D=>rq(D.getAll())))if(o.d&&!(fileOf(o.p)==='state'&&o.was!=null&&prog&&same(o.p,o.was,o.j)))s.add(o.f);return s;}
-function round(first){if(busy)return busy.then(()=>{if(dirtyN)kick(300);});clearTimeout(tm);if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
+function round(first){if(busy)return busy.then(()=>{if(dirtyN)kick(300);});clearTimeout(tm);tm=0;if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
   busy=(async()=>{const stops=[];try{paint();
       for(let i=0;i<5;i++){again=later=false;stops.length=0;await songsUp();
         const all=await known(),R=new Map();for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
         const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
         for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
         await songsDown(all);if(!again)break;}
-      tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick(1500);else if(again)kick(3000);}
+      tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick([1500,3000,6000,10000][Math.min(laters++,3)]);else{laters=0;if(again)kick(3000);}}
     catch(e){if(X.signedIn()){err=e&&e.name==='QuotaExceededError'?'full':'fail';kick([5,15,60][Math.min(tries++,2)]*1000);}}
     finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;paint();}})();return busy;}
 
@@ -183,11 +194,11 @@ const paint=()=>X.changed(state());
 
 return{fileOf,name,state,paint,kick,round,dirtyFiles,
   calls:{get,list,set:write,del:p=>write(p,null),up,drop,blob},
-  attach(p){prog=p;dirtyN=-1;kick(0);},detach(){prog=null;clearTimeout(tm);},
+  attach(p){prog=p;dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
   ask:()=>{const x=[...waits][0];return x?{f:x[0],name:name(x[0]),...x[1]}:null;},
   answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);paint();kick(0);},
   empty:async()=>!(await tx(['docs'],'readonly',D=>rq(D.count()))),
-  async clear(){prog=null;clearTimeout(tm);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}}};
+  async clear(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}}};
 };
