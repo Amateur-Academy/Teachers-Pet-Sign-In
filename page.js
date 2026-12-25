@@ -1,12 +1,12 @@
 'use strict';
-// Teacher's Pet, sign-in page (PLAN-one-page.md, sections 4 and 5; P1 and P2, made-up data only). The data: data.js.
+// Teacher's Pet, sign-in page (PLAN-one-page.md, sections 4 and 5). The data: data.js.
 // The access token lives in the variable `token` only: never stored, logged or handed to the program.
 (()=>{
 const CLIENT='1093915404015-agjo8gct7lthdf13viodgbto9ghbmjf5.apps.googleusercontent.com';
 const SCOPE='https://www.googleapis.com/auth/drive.file';   // only files this page made
 const API='https://www.googleapis.com/drive/v3/files',UP='https://www.googleapis.com/upload/drive/v3/files';
-// Two spaces that never mix: marks and folder in Drive, database on the device. REAL stays false until the user says yes to the real data (plan 5.5).
-const REAL=false;
+// Two spaces that never mix: marks and folder in Drive, database on the device. REAL is on since Dec 25, 2026 (the user's yes, plan 5.18); false = the test space.
+const REAL=true;
 const SPACE=REAL?'real':'test',OTHER=REAL?'test':'real',FOLDER=REAL?"Teacher's Pet":"Teacher's Pet Test (made-up data, can be deleted)";
 const $=id=>document.getElementById(id),PROG=window.TP_PROGRAMS;
 const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
