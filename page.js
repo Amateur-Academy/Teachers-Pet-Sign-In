@@ -1,5 +1,5 @@
 'use strict';
-// Teacher's Pet, sign-in page. Proof with made-up data (PLAN-one-page.md, section 4).
+// Teacher's Pet, sign-in page (PLAN-one-page.md, sections 4 and 5; P1, made-up data only). The data: data.js.
 // The access token lives in the variable `token` only: never stored, logged or handed to the program.
 (()=>{
 const CLIENT='1093915404015-agjo8gct7lthdf13viodgbto9ghbmjf5.apps.googleusercontent.com';
@@ -20,9 +20,9 @@ const signedIn=()=>!!token&&Date.now()<until;
 class Say extends Error{}
 function paint(){
   const on=signedIn();
-  $('who').textContent=on?'Signed in until '+clock(until)+'.':until?'Google wants you to sign in again.':'Not signed in.';
+  $('who').textContent=on?'Signed in until '+clock(until)+'.':until?'Google wants you to sign in again (about once an hour).':'Not signed in.';
   $('signin').hidden=on;$('signout').hidden=!on;$('signin').textContent=until?'Sign in again':'Sign in with Google';
-  for(const id of['save','read','file'])$(id).disabled=!on;
+  $('file').disabled=!on;DATA.paint();
 }
 function drop(){token='';paint();}
 function loadGoogle(){return new Promise((ok,no)=>{
@@ -39,14 +39,19 @@ function startGoogle(){
     $('signin').disabled=false;
   });
 }
-$('signin').onclick=async()=>{
-  if(!tc)return;const t0=performance.now(),again=until>0;
+// Also called from the pill in the program, by the user's tap there
+async function signIn(){
+  if(!tc)return'Google\'s sign-in is not loaded here. '+(navigator.onLine===false?'No internet.':'Close Teacher\'s Pet (Control Room, Backup), reload the page and try again.');
+  if(waiting)waiting.no(new Say('Another sign-in was started.'));
+  const t0=performance.now(),again=until>0;
   try{await new Promise((ok,no)=>{waiting={ok,no};tc.requestAccessToken({prompt:''});});
     paint();log((again?'Signed in again':'Signed in')+' after '+sec(performance.now()-t0)+', until '+clock(until)+'.');
-    await look();await readNote();
-  }catch(e){fail(e,'who');}
-};
-$('signout').onclick=()=>{token='';until=0;paint();say('notesay','Sign in first.');log('Signed out here.');};
+    DATA.again();look().catch(()=>{});return'';
+  }catch(e){fail(e,'who');return e instanceof Say?e.message:'Sign-in did not work.';}
+}
+$('signin').onclick=signIn;
+function signOut(){token='';until=0;paint();list();log('Signed out here.');}
+$('signout').onclick=signOut;
 const say=(id,m)=>{$(id).textContent=m;};
 function fail(e,id){const m=e instanceof Say?e.message:navigator.onLine===false?'No internet.':'It did not work ('+(e&&e.name||'error')+').';say(id,m);log(m);}
 
@@ -55,7 +60,7 @@ async function api(url,o={}){
   if(!signedIn()){drop();throw new Say('Sign in first.');}
   const r=await fetch(url,{...o,headers:{...(o.headers||{}),authorization:'Bearer '+token}});
   if(r.status===401){drop();throw new Say('Google wants you to sign in again.');}
-  if(!r.ok){let why='';try{why=(await r.json()).error.errors[0].reason;}catch{}throw new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').');}
+  if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st});}
   return r;
 }
 const META='id,name,headRevisionId,modifiedTime,size,appProperties';
@@ -72,53 +77,32 @@ async function folder(){
   return folderId=r.id;
 }
 // Any size, new file or new contents of an old one. Returns Drive's word on what it stored.
-async function put(old,kind,name,blob){
-  const meta=old?{}:{name,parents:[await folder()],appProperties:{tp:kind}};
-  const s=await api((old?UP+'/'+encodeURIComponent(old.id):UP)+'?uploadType=resumable&fields='+META,{method:old?'PATCH':'POST',headers:{'content-type':'application/json','x-upload-content-type':blob.type},body:JSON.stringify(meta)});
+async function send(id,meta,blob){
+  const s=await api((id?UP+'/'+encodeURIComponent(id):UP)+'?uploadType=resumable&fields='+META,{method:id?'PATCH':'POST',headers:{'content-type':'application/json','x-upload-content-type':blob.type},body:JSON.stringify(meta)});
   const to=s.headers.get('location')||'';if(!to.startsWith(UP))throw new Say('Drive did not say where to send the file.');
   return await(await api(to,{method:'PUT',headers:{'content-type':blob.type},body:blob})).json();
 }
+const put=async(old,kind,name,blob)=>send(old&&old.id,old?{}:{name,parents:[await folder()],appProperties:{tp:kind}},blob);
 
-// ---- The note: read before saving, never over something newer
-let seen=null,rec=null,shown='';   // seen: the version in Drive this device has read ('' = there was none)
-async function fetchNote(){
-  for(let i=0;i<3;i++){
-    const f=await find('proof-note');if(!f)return{f:null,d:null,v:''};
-    const d=await(await api(API+'/'+encodeURIComponent(f.id)+'?alt=media')).json(),again=await find('proof-note');
-    if(again&&again.id===f.id&&again.headRevisionId===f.headRevisionId)
-      return{f,v:f.headRevisionId,d:{text:String(d.text||''),by:String(d.by||''),at:Number(d.at)||0}};
-  }
-  throw new Say('The note in Drive keeps changing. Try again.');
-}
-const from=d=>'saved '+clock(d.at)+' on '+d.by;
-function offer(n){rec=n;$('newertext').textContent=n.d.text;$('newer').hidden=false;}
-function take(n){seen=n.v;rec=n;shown=n.d?n.d.text:'';$('note').value=shown;$('newer').hidden=true;}
-let busy=false;
-async function once(f){if(busy)return;busy=true;$('save').disabled=$('read').disabled=true;try{await f();}catch(e){fail(e,'notesay');}finally{busy=false;$('save').disabled=$('read').disabled=!signedIn();}}
-const readNote=()=>once(async()=>{
-  const t0=performance.now(),n=await fetchNote();
-  if(!n.f){if(seen===null)seen='';return say('notesay','No note in Drive yet.');}
-  const typed=$('note').value!==shown;
-  if(n.v===seen){$('newer').hidden=true;return say('notesay','This is the newest: '+from(n.d)+'.');}
-  if(typed&&$('note').value!==n.d.text){offer(n);say('notesay','There is a newer note in Drive, '+from(n.d)+'. What you typed is still in the box, not saved.');log('Newer note found, nothing replaced.');return;}
-  take(n);say('notesay','Read from Drive: '+from(n.d)+'.');log('Note read in '+sec(performance.now()-t0)+'.');
-});
-$('read').onclick=readNote;
-$('save').onclick=()=>once(async()=>{
-  const t0=performance.now(),n=await fetchNote();
-  if(n.f?n.v!==seen:!!seen){
-    if(n.f)offer(n);
-    say('notesay',n.f?'Not saved: Drive has a newer note, '+from(n.d)+'. What you typed is still in the box.':'Not saved: the note is gone from Drive. Tap Read, then save again.');
-    if(!n.f)seen=null;
-    return log('Save refused: '+(n.f?'newer note in Drive.':'note gone from Drive.'));
-  }
-  const text=$('note').value,d={text,by:device,at:Date.now()};
-  const f=await put(n.f,'proof-note','note.json',new Blob([JSON.stringify(d)],{type:'application/json'}));
-  take({f,v:f.headRevisionId,d});
-  say('notesay','Saved to Drive at '+clock(d.at)+'.');log('Note saved in '+sec(performance.now()-t0)+'.');
-});
-$('usenewer').onclick=()=>{if(rec&&rec.d){take(rec);say('notesay','This is the one in Drive, '+from(rec.d)+'.');}};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){paint();if(signedIn()&&$('stage').hidden)readNote();}});
+// ---- The data (data.js). It gets these calls, never the token
+const one=r=>r.json(),enc=encodeURIComponent;
+const DATA=window.TP_DATA({SPACE:'test',FOLDER,device,signedIn,until:()=>until,why:()=>until?'Google wants a new sign-in about once an hour. Your work goes on and stays on this device until then.':'Your work stays on this device until you sign in.',
+  async find(q){const out=[];let t='';do{const r=await one(await api(API+'?'+new URLSearchParams({q,orderBy:'createdTime',pageSize:'1000',fields:`nextPageToken,files(${META},description)`,...(t?{pageToken:t}:{})})));out.push(...r.files);t=r.nextPageToken||'';}while(t);return out;},
+  async meta(id){try{return await one(await api(API+'/'+enc(id)+'?fields=trashed,'+META));}catch(e){if(e.status===404)return null;throw e;}},
+  body:(id,rev)=>api(API+'/'+enc(id)+(rev?'/revisions/'+enc(rev):'')+'?alt=media'),
+  revisions:async id=>(await one(await api(API+'/'+enc(id)+'/revisions?pageSize=1000&fields=revisions(id)'))).revisions.map(x=>x.id),
+  put:send,
+  make:async(name,appProperties,parent)=>(await one(await api(API+'?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,appProperties,mimeType:'application/vnd.google-apps.folder',...(parent?{parents:[parent]}:{})})}))).id,
+  trash:async id=>{try{await api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:'{"trashed":true}'});}catch(e){if(e.status!==404)throw e;}},
+  changed(s){$('datasay').textContent=s.t+'.'+(s.more?' '+s.more:'')+(s.savedAt?' Last saved to Google Drive at '+clock(s.savedAt)+'.':'');if(told)try{told(s);}catch{}}});
+document.addEventListener('visibilitychange',()=>{paint();if(document.hidden)setTimeout(DATA.again,300);else DATA.again();});
+addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
+
+// ---- What the program in the frame may call (tools/one-page/host.js passes it on). No token in it.
+let told=null,frameHas=false;
+window.TP_HOST={...DATA.calls,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
+  on(f){told=f;frameHas=true;},ready(p){DATA.attach(p);},
+  signIn:()=>signIn(),close:()=>close(),signOut:async()=>{if(await close())signOut();}};
 
 // ---- The program: from Drive or this device's copy, its SHA-256 checked every time, then unpacked for sw.js to serve
 const KEEP='tp-program-copies',keyOf=p=>new URL('copy/'+p.id,location.href).href;
@@ -137,7 +121,8 @@ async function list(){
   $('programs').replaceChildren(...rows);
 }
 async function unpack(buf,hash){
-  const all=new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const z=new DecompressionStream('gzip'),w=z.writable.getWriter();w.write(new Uint8Array(buf)).catch(()=>{});w.close().catch(()=>{});
+  const all=new Uint8Array(await new Response(z.readable).arrayBuffer());
   const n=new DataView(all.buffer).getUint32(0),head=JSON.parse(new TextDecoder().decode(all.subarray(4,4+n))),name='tp-app-'+hash.slice(0,16),base=new URL('app/'+hash.slice(0,16)+'/',location.href).href;
   await caches.delete(name);const c=await caches.open(name);let at=4+n;
   for(const f of head.files){
@@ -147,7 +132,9 @@ async function unpack(buf,hash){
   for(const k of await caches.keys())if(k.startsWith('tp-app-')&&k!==name)await caches.delete(k);
   return base+'index.html';
 }
-let opening=false;
+let opening=false,release=null;
+// One tab at a time: two would share this device's copy
+const hold=()=>navigator.locks?new Promise(ok=>{navigator.locks.request('tp-open',{ifAvailable:true},l=>{if(!l)return ok(false);return new Promise(r=>{release=r;ok(true);});}).catch(()=>ok(true));}):Promise.resolve(true);
 async function open(p){
   if(opening)return;opening=true;const t0=performance.now(),times=[];let t=t0;const lap=w=>{const x=performance.now();times.push(w+' '+sec(x-t));t=x;};
   try{
@@ -163,17 +150,36 @@ async function open(p){
           else if(!buf)throw new Say('Not opened: the file in Drive is not the one this page expects.');
         }}catch(e){if(!buf)throw e;}
     }
+    if(!await hold())throw new Say("Teacher's Pet is already open in another tab or window. Use that one, or close it first.");
     if(!buf)throw new Say(signedIn()?'It is not in Drive yet.':'Sign in first: there is no good copy on this device.');
     if(where==='Drive'){try{await(await caches.open(KEEP)).put(keyOf(p),new Response(buf));}catch{log('No room to keep a copy on this device.');}}
     lap('check');const url=await unpack(buf,h);lap('unpack');
-    $('home').hidden=true;$('stage').hidden=false;
+    // A device with nothing on it takes the data first; any other one opens at once and looks in Drive then
+    if(p.id==='teachers-pet'&&signedIn()&&localStorage.getItem('tp-state')==null&&await DATA.empty()){say('progsay','Getting your data from Google Drive…');await Promise.race([DATA.round(true),new Promise(r=>setTimeout(r,60000))]);lap('data');}
+    frameHas=false;$('home').hidden=true;$('stage').hidden=false;$('strip').hidden=true;
     await new Promise((ok,no)=>{const f=$('frame');f.onload=ok;f.src=url;setTimeout(()=>no(new Say('The program did not open within 60 seconds.')),60000);});
+    $('strip').hidden=frameHas;   // only a program without its own Close (the small one, an older version) gets the line on top
     lap('start');const m=p.name+' opened in '+sec(performance.now()-t0)+' from '+where+(h===p.sha256[0]?'':' (the version before)')+': '+times.join(', ')+'.';
     say('progsay',m);log(m);
   }catch(e){shut();fail(e,'progsay');}finally{opening=false;list();}
 }
-function shut(){$('frame').onload=null;$('frame').src='about:blank';$('stage').hidden=true;$('home').hidden=false;}
+function shut(){told=null;DATA.detach();if(release){release();release=null;}$('frame').onload=null;$('frame').src='about:blank';$('stage').hidden=true;$('home').hidden=false;}
 $('close').onclick=shut;
+// Close from Control Room: what is open is stored on this device first, then one try to get it to Drive
+async function close(){
+  const w=$('frame').contentWindow,P=w&&w.tpDrive;
+  try{if(P){await Promise.race([P.leave(),new Promise(r=>setTimeout(r,8000))]);await DATA.quiet();}if(signedIn())await Promise.race([DATA.round().then(()=>DATA.round()),new Promise(r=>setTimeout(r,10000))]);}catch{}
+  shut();DATA.paint();list();return true;
+}
+$('clear').onclick=async()=>{
+  const n=[...await DATA.dirtyFiles()].map(DATA.name),b=$('clearask');
+  $('cleartext').textContent=(n.length?'NOT YET IN GOOGLE DRIVE: '+[...new Set(n)].join(', ')+'. Clearing deletes that for good. Open Teacher\'s Pet and sign in first to save it. ':'')+'This removes Teacher\'s Pet\'s data and program from this device, also open PDFs that were not saved. What is in Google Drive stays.';b.hidden=false;$('clearno').focus();};
+$('clearno').onclick=()=>{$('clearask').hidden=true;};
+$('clearyes').onclick=async()=>{
+  $('clearask').hidden=true;signOut();await DATA.clear();localStorage.clear();sessionStorage.clear();
+  for(const d of indexedDB.databases?await indexedDB.databases():[{name:'tp-data-test'},{name:'teachers-pet'},{name:'inkpad-restore'}])await new Promise(r=>{const q=indexedDB.deleteDatabase(d.name);q.onsuccess=q.onerror=q.onblocked=r;});
+  for(const k of await caches.keys())if(k===KEEP||k.startsWith('tp-app-'))await caches.delete(k);
+  log('This device is cleared.');list();DATA.paint();};
 $('forget').onclick=async()=>{for(const k of await caches.keys())if(k===KEEP||k.startsWith('tp-app-'))await caches.delete(k);log('Copies on this device removed.');list();};
 $('file').onchange=async()=>{
   const fs=[...$('file').files];

@@ -1,0 +1,193 @@
+'use strict';
+// Teacher's Pet, sign-in page: the data (PLAN-one-page.md, 5.2 and 5.3).
+// The program reads and writes notes; they live on this device first (database tp-data) and go to the user's Drive in a few files.
+// Every note that is not in Drive yet keeps `was`: what Drive had when it was changed here. Every file keeps `base`: the version in Drive this device's
+// copy came from, written together with the notes. Drive newer than `base`: only notes changed on one side go through by themselves, else the user is asked.
+// X = what page.js gives: api, meta, put, make, trash, json, signedIn, device, SPACE, FOLDER, changed(). The access token is not among them.
+window.TP_DATA=X=>{
+const SCHEMA=1,DB='tp-data-'+X.SPACE,uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36);
+class Stop extends Error{}
+
+// ---- This device
+let dbp=null;
+const rq=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+const open=()=>dbp||(dbp=new Promise((ok,no)=>{const q=indexedDB.open(DB,1);
+  q.onupgradeneeded=()=>{const d=q.result;d.createObjectStore('files',{keyPath:'f'});d.createObjectStore('docs',{keyPath:'p'}).createIndex('f','f');d.createObjectStore('blobs',{keyPath:'id'});};
+  q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);})).catch(e=>{dbp=null;throw e;});
+async function tx(names,mode,fn){const d=await open(),t=d.transaction(names,mode),end=new Promise((ok,no)=>{t.oncomplete=()=>ok();t.onabort=t.onerror=()=>no(t.error||new Error('storage'));});end.catch(()=>{});
+  let r;try{r=await fn(...names.map(n=>t.objectStore(n)));}catch(e){try{t.abort();}catch{}throw e;}await end;return r;}
+
+// ---- Which file a note belongs to. ~ = stays on this device (open PDFs, and what only the merge of the Claude version uses)
+const year=k=>{const m=/^(\d{4})-(\d\d)/.exec(k);if(!m||+m[1]<2000)return'undated';const y=+m[1]-(+m[2]<8?1:0);return y+'-'+(y+1);};
+function fileOf(p){const s=p.split('/');if(s[0]!=='data'||s[1]!=='users'||s[2]!=='me')return'~other';const[a,b,c]=s.slice(3);
+  if(a==='state'||a==='sounds')return a;
+  if(/^(records|points|grades|effort)$/.test(a)&&c)return a+'-'+year(c);
+  if(/^(sheetlink|dwlink|autobackup)$/.test(a))return'links';
+  if(a==='amateurpdf-stamps'||(a==='amateurpdf'&&b!=='restore'))return'pdf-settings';
+  if(a==='amateurpdf')return'~open';
+  if(a==='snaps'&&c)return'snap-'+(b==='parts'?c.replace(/-\d+$/,''):c);
+  return'~other';}
+const name=f=>f.startsWith('snap-')?'a snapshot':f==='state'?'classes, seating and settings':f==='links'?'the workbook links':f==='sounds'?'the list of songs':f==='pdf-settings'?'pen settings and stamps':
+  ({records:'attendance and passes',points:'the points log',grades:'scores',effort:'effort notes'})[f.split('-')[0]]||'data';
+
+// ---- What the program calls
+let prog=null,writes=0,pend=0,idle=[];
+const track=async f=>{pend++;try{return await f();}finally{if(!--pend){idle.forEach(r=>r());idle=[];}}};
+const quiet=()=>pend?new Promise(r=>idle.push(r)):Promise.resolve();
+const write=(p,j)=>{writes++;const f=fileOf(p);return track(async()=>{
+  const ch=await tx(['docs'],'readwrite',async D=>{const o=await rq(D.get(p));
+    if(f[0]==='~'){if(j==null)D.delete(p);else D.put({p,f,j});return false;}
+    if((o?o.j:null)===j)return false;
+    const was=o?(o.d?o.was:o.j):null;
+    if(was===j){if(j==null)D.delete(p);else D.put({p,f,j,d:0});return true;}
+    D.put({p,f,j,d:1,was});return true;});
+  if(ch){dirtyN=-1;paint();kick(1500);}});};
+const get=async p=>{const o=await tx(['docs'],'readonly',D=>rq(D.get(p)));if(o)return o.j;
+  if(/\/snaps\/parts\//.test(p)){await pullSnap(fileOf(p));const q=await tx(['docs'],'readonly',D=>rq(D.get(p)));return q?q.j:null;}return null;};
+const list=async p=>(await tx(['docs'],'readonly',D=>rq(D.getAll(IDBKeyRange.bound(p+'/',p+'/\uffff'))))).filter(o=>o.j!=null&&!o.p.slice(p.length+1).includes('/')).map(o=>[o.p.slice(p.length+1),o.j]);
+// Songs go to Drive (the program sends them as text); open PDFs and photos stay on this device for now
+const up=(b,type)=>track(async()=>{const id='a'+uid();await tx(['blobs'],'readwrite',B=>B.put({id,type,b,up:/^text\/plain/.test(type)?'':'here'}));kick(1500);return id;});
+const drop=id=>track(async()=>{await tx(['blobs'],'readwrite',async B=>{const o=await rq(B.get(id));if(o&&o.up==='here')B.delete(id);else B.put({id,type:'',b:null,up:o?o.up:'?',del:1});});kick(3000);});
+async function blob(id){const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));if(o&&o.b&&!o.del)return{b:o.b,type:o.type};if(!X.signedIn()||!/^a[a-z0-9]+$/.test(id))return null;
+  const r=(await X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and appProperties has { key='tpa' and value='${id}' } and trashed=false`))[0];return r?{b:await(await X.body(r.id)).arrayBuffer(),type:'text/plain'}:null;}
+
+// ---- Drive
+const mark=o=>({tps:X.SPACE,...o}),known=()=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and trashed=false`);
+let folders={};
+async function folder(n){if(folders[n])return folders[n];const all=await known(),of=k=>{const f=all.find(x=>x.appProperties.tpd===k);return f&&f.id;};
+  const root=folders.root||of('root')||await X.make(X.FOLDER,mark({tpd:'root'}),null);folders.root=root;return folders[n]=of(n)||await X.make(n,mark({tpd:n}),root);}
+// One steady copy of a file: the version is asked before and after reading
+async function read(r){for(let i=0;i<3;i++){const t=await(await X.body(r.id)).text(),m=await X.meta(r.id);if(!m||m.trashed)throw new Stop('gone');
+    if(m.headRevisionId===r.headRevisionId)return{r:m,d:parse(t)};r=m;}throw new Error('changing');}
+function parse(t){let d=null;try{d=JSON.parse(t);}catch{}if(!d||typeof d!=='object'||typeof d.schema!=='number')throw new Stop('odd');if(d.schema>SCHEMA)throw new Stop('newer');if(!d.body||typeof d.body!=='object')throw new Stop('odd');return d;}
+const notes=(f,d)=>{const o={};for(const p of Object.keys(d.body))if(fileOf(p)===f&&d.body[p]&&typeof d.body[p]==='object')o[p]=JSON.stringify(d.body[p]);return o;};
+const docsOf=async f=>new Map((await tx(['docs'],'readonly',D=>rq(D.index('f').getAll(f)))).map(o=>[o.p,o]));
+const fileRec=async f=>await tx(['files'],'readonly',F=>rq(F.get(f)))||{f};
+
+// ---- Same or not
+const deep=(a,b)=>{if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;const K=Object.keys(a),L=Object.keys(b);return K.length===L.length&&K.every(k=>k in b&&deep(a[k],b[k]));};
+function same(p,a,b){if(a===b)return true;if(a==null||b==null)return false;const x=JSON.parse(a),y=JSON.parse(b);
+  if(fileOf(p)==='state')return!!prog&&prog.same(a,b);
+  for(const o of[x,y]){delete o.u;delete o.at;if(typeof o.j==='string')try{o.j=JSON.parse(o.j);if(o.j)delete o.j.u;}catch{}}return deep(x,y);}
+// Two sides that can be joined without a question: songs by their time, pen settings and the backup note by the newer one
+function join(p,m,t,was){if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);if(/\/sounds$/.test(p)){try{const a=JSON.parse(x.map),b=JSON.parse(y.map);for(const k in b)if(!a[k]||(+b[k].at||0)>(+a[k].at||0))a[k]=b[k];return JSON.stringify({map:JSON.stringify(a)});}catch{return null;}}
+  if(/\/(amateurpdf|autobackup|amateurpdf\/meta\/moved)$/.test(p)){const at=o=>{if(o.at)return+o.at;try{const j=JSON.parse(o.j);return Math.max(+j.at||0,+j.tAt||0);}catch{return 0;}};return at(y)>at(x)?t:m;}return null;}
+
+// ---- One file
+const waits=new Map(),answers=new Map();   // questions for the user: file -> {kind, rev, by, at, n}
+async function one(f,r){
+  const L=await fileRec(f);
+  if(r&&+r.appProperties.tpv>SCHEMA)throw new Stop('newer');
+  if(!r&&L.id){const m=await X.meta(L.id);if(m&&!m.trashed)r=m;
+    else if(f.startsWith('snap-')){await forget(f);return;}
+    else{if(answers.get(f)!=='again'){waits.set(f,{kind:'gone'});return;}
+      await tx(['files','docs'],'readwrite',async(F,D)=>{for(const o of await rq(D.index('f').getAll(f)))if(o.j==null)D.delete(o.p);else D.put({p:o.p,f,j:o.j,d:1,was:null});F.put({f});});answers.delete(f);waits.delete(f);return one(f,null);}}
+  const D=await docsOf(f),dirty=[...D.values()].filter(o=>o.d&&!(f==='state'&&o.was!=null&&same(o.p,o.was,o.j)));
+  if(r&&L.id===r.id&&L.base===r.headRevisionId){waits.delete(f);if(dirty.length)await save(f,r,L,D);return;}
+  if(!r){if(dirty.length)await save(f,null,L,D);return;}
+  if(f.startsWith('snap-')){   // a snapshot never changes: only its line in the list is taken now, the rest when it is looked at
+    if(dirty.length&&[...D.values()].every(o=>o.j==null)){await X.trash(r.id);await forget(f);return;}
+    if(!D.size&&r.description){let t=null;try{t=JSON.parse(r.description);}catch{}if(t)await tx(['files','docs'],'readwrite',(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});N.put({p:'data/users/me/snaps/list/'+f.slice(5),f,j:JSON.stringify(t),d:0});});}
+    else await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});for(const o of await rq(N.index('f').getAll(f)))if(o.j!=null)N.put({p:o.p,f,j:o.j,d:0});});
+    return;}
+  if(L.id===r.id){const m=await X.meta(r.id);if(m&&!m.trashed&&m.headRevisionId===L.base){waits.delete(f);if(dirty.length)await save(f,m,L,D);return;}}   // the list was a moment behind
+  await merge(f,r,L);
+}
+const forget=f=>tx(['files','docs'],'readwrite',async(F,D)=>{for(const o of await rq(D.index('f').getAll(f)))D.delete(o.p);F.delete(f);});
+async function pullSnap(f){if(!X.signedIn())throw new Error('Sign in to Google first.');const L=await fileRec(f);if(!L.id)return;const x=notes(f,parse(await(await X.body(L.id)).text()));
+  await tx(['docs'],'readwrite',async D=>{for(const p in x)if(!await rq(D.get(p)))D.put({p,f,j:x[p],d:0});});}
+
+async function save(f,r,L,D){
+  if(r){const m=await X.meta(r.id);if(!m||m.trashed||m.headRevisionId!==L.base){again=true;return;}}   // asked again right before saving
+  const snap=f.startsWith('snap-');if(snap&&[...D.values()].every(o=>o.j==null)){if(r)await X.trash(r.id);await forget(f);return;}
+  const n=uid(),body={},sent=new Map();for(const[p,o]of D){if(o.j!=null)body[p]=JSON.parse(o.j);sent.set(p,o.j);}
+  await tx(['files'],'readwrite',F=>F.put({...L,f,sent:n}));   // if the answer gets lost, the next look finds this mark in the file
+  const line=snap?D.get('data/users/me/snaps/list/'+f.slice(5)):null;
+  const meta=r?{appProperties:mark({tpf:f,tpv:String(SCHEMA)})}:{name:f+'.json',parents:[await folder(snap?'Backups':'Data')],appProperties:mark({tpf:f,tpv:String(SCHEMA)}),...(line?{description:line.j}:{})};
+  const a=await X.put(r&&r.id,meta,new Blob([JSON.stringify({schema:SCHEMA,kind:f,at:Date.now(),by:X.device,n,body})],{type:'application/json'}));
+  await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:a.id,base:a.headRevisionId});
+    for(const[p,j]of sent){const o=await rq(N.get(p));if(!o)continue;if(o.j===j){if(j==null)N.delete(p);else N.put({p,f,j,d:0});}else N.put({...o,d:1,was:j});}});
+  savedAt=Date.now();if(r)await raced(f,a,r.headRevisionId);
+}
+// Was there a save of another device in the moment between looking and saving? Then its version is kept as a snapshot and the user is told.
+async function raced(f,a,base){let v=[];try{v=await X.revisions(a.id);}catch{return;}const i=v.indexOf(a.headRevisionId),b=i>0?v[i-1]:'';if(!b||b===base||!v.includes(base))return;
+  const d=parse(await(await X.body(a.id,b)).text());if(!await prog.keep('Saved on '+String(d.by).slice(0,30)+' at the same moment',f,notes(f,d)))throw new Error('snapshot');
+  prog.tell('Another device saved '+name(f)+' at the same moment. Its version is kept as a snapshot in Control Room, Backup.');}
+
+async function merge(f,r0,L){
+  const{r,d}=await read(r0),T=notes(f,d);let kept='';
+  if(L.sent&&d.n===L.sent){   // our own save, whose answer got lost
+    await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});for(const o of await rq(N.index('f').getAll(f))){const t=T[o.p]??null;if(o.j===t){if(t==null)N.delete(o.p);else N.put({p:o.p,f,j:t,d:0});}else N.put({p:o.p,f,j:o.j,d:1,was:t});}});
+    savedAt=Date.now();again=true;return;}
+  for(let i=0;i<6;i++){
+    if(prog){await prog.settle();await quiet();}
+    const w=writes,D=await docsOf(f),take=[],mine=[],clash=[];
+    for(const p of new Set([...D.keys(),...Object.keys(T)])){const o=D.get(p),m=o?o.j:null,t=T[p]??null,was=o&&o.d?o.was:m;
+      const st=f==='state'&&prog;
+      if(st&&t!=null&&m!=null&&!same(p,m,t)){if(prog.blank(m)){take.push([p,t]);continue;}if(prog.blank(t)||((!o.d||same(p,was,m))&&prog.less(m,t))){clash.push([p,m,t]);continue;}}
+      if(!o||!o.d){if(t!==m)take.push([p,t]);continue;}
+      if(same(p,m,t)||(was!=null&&m!=null&&t!=null&&same(p,was,m))){take.push([p,t]);continue;}
+      if(t===was||(t!=null&&was!=null&&same(p,was,t))){mine.push([p,m,t]);continue;}
+      const j=t!=null&&m!=null?join(p,m,t,was):null;if(j!=null){take.push([p,j,t]);continue;}
+      clash.push([p,m,t]);}
+    if(clash.length){const a=answers.get(f);
+      if(!a||a.rev!==r.headRevisionId){answers.delete(f);waits.set(f,{kind:'both',rev:r.headRevisionId,by:String(d.by||'').slice(0,30),at:+d.at||0,n:clash.length,state:f==='state'?[clash[0][1],clash[0][2]]:null});return;}
+      const lose=Object.fromEntries(clash.map(c=>[c[0],a.use==='drive'?c[1]:c[2]])),key=JSON.stringify(lose);
+      if(kept!==key){if(!await prog.keep(a.use==='drive'?'This device\'s version (not kept)':'Google Drive version (not kept)',f,lose))throw new Error('snapshot');kept=key;continue;}
+      for(const[p,m,t]of clash)if(a.use==='drive')take.push([p,t]);else mine.push([p,m,t]);}
+    // From here to the end of prog.take nothing else can run: no change made here can slip in between
+    if(prog){if(writes!==w||pend||prog.unsaved())continue;const x={};for(const[p,j]of take)if(j!==(D.get(p)||{j:null}).j)x[p]=j;if(Object.keys(x).length&&!prog.take(x)){later=true;return;}}
+    await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});
+      const put=(p,j,t)=>{if(j===t){if(j==null)N.delete(p);else N.put({p,f,j,d:0});}else N.put({p,f,j,d:1,was:t});};
+      for(const[p,j,t=j]of take){const o=await rq(N.get(p)),had=D.get(p);put(p,(o?o.j:null)===(had?had.j:null)?j:o.j,t);}
+      for(const[p,m,t]of mine){const o=await rq(N.get(p));put(p,o?o.j:null,t);}});
+    waits.delete(f);answers.delete(f);if(prog)prog.after(take.map(x=>x[0]));again=true;return;}
+  later=true;
+}
+
+// ---- Songs
+async function songsUp(){for(const o of await tx(['blobs'],'readonly',B=>rq(B.getAll()))){if(o.up||o.del||!o.b)continue;
+    const was=o.tried?(await X.find(`appProperties has { key='tpa' and value='${o.id}' } and trashed=false`))[0]:null;await tx(['blobs'],'readwrite',B=>B.put({...o,tried:1}));
+    const r=was&&+was.size===o.b.byteLength?was:await X.put(was?was.id:null,was?{}:{name:'song-part-'+o.id+'.txt',parents:[await folder('Files')],appProperties:mark({tpa:o.id})},new Blob([o.b],{type:'text/plain'}));
+    await tx(['blobs'],'readwrite',async B=>{const q=await rq(B.get(o.id));B.put({...q,b:q.del?null:q.b,up:r.id});});}}
+async function songsDown(all){const D=await docsOf('sounds');if([...D.values()].some(o=>o.d))return;   // an old song goes only after the new list is in Drive
+  for(const o of await tx(['blobs'],'readonly',B=>rq(B.getAll()))){if(o.del){const id=o.up&&o.up!=='?'?o.up:(all.find(x=>x.appProperties.tpa===o.id)||{}).id;if(id)await X.trash(id);await tx(['blobs'],'readwrite',B=>B.delete(o.id));}
+    else if(o.up&&o.up!=='here'&&o.b)await tx(['blobs'],'readwrite',B=>B.delete(o.id));}}
+
+// ---- Rounds, one at a time
+let busy=null,again=false,later=false,tm=0,tries=0,err='',savedAt=0,checked=0,dirtyN=-1;
+function kick(ms){clearTimeout(tm);tm=setTimeout(()=>round().catch(()=>{}),ms);}
+const ready=()=>!!prog&&prog.ready();
+async function dirtyFiles(){const s=new Set();for(const o of await tx(['docs'],'readonly',D=>rq(D.getAll())))if(o.d&&!(fileOf(o.p)==='state'&&o.was!=null&&prog&&same(o.p,o.was,o.j)))s.add(o.f);return s;}
+function round(first){if(busy)return busy.then(()=>{if(dirtyN)kick(300);});clearTimeout(tm);if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
+  busy=(async()=>{const stops=[];try{paint();
+      for(let i=0;i<5;i++){again=later=false;stops.length=0;await songsUp();
+        const all=await known(),R=new Map();for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
+        const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
+        for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
+        await songsDown(all);if(!again)break;}
+      tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick(1500);else if(again)kick(3000);}
+    catch(e){if(X.signedIn()){err=e&&e.name==='QuotaExceededError'?'full':'fail';kick([5,15,60][Math.min(tries++,2)]*1000);}}
+    finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;paint();}})();return busy;}
+
+// ---- What the pill shows
+function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.until()});
+  if(waits.size)return s('ask',[...waits.values()].some(w=>w.kind==='both')?'Two versions: choose':'Not saved: tap','');
+  if(err==='newer')return s('bad','Close and reopen','Drive has data of a newer Teacher\'s Pet. Nothing is read or saved until this one is closed and opened again.');
+  if(!X.signedIn())return s('sign','Sign in to save',X.why());
+  if(navigator.onLine===false)return s(n?'wait':'ok',n?'Not saved yet':'Saved','No internet. Your work is on this device and goes to Google Drive by itself later.');
+  if(err)return s('bad','Not saved',err==='odd'?'A file in Google Drive can\'t be read. Nothing is saved over it.':err==='full'?'This device has no room left.':'Google Drive does not answer. Your work is on this device; it tries again by itself.');
+  if(busy&&!checked)return s('wait','Checking…','');
+  return n?s('wait','Not saved yet','It goes to Google Drive in a moment.'):s('ok','Saved',savedAt?'':'Nothing new to save.');}
+const paint=()=>X.changed(state());
+
+return{fileOf,name,state,paint,kick,round,dirtyFiles,
+  calls:{get,list,set:write,del:p=>write(p,null),up,drop,blob},
+  attach(p){prog=p;dirtyN=-1;kick(0);},detach(){prog=null;clearTimeout(tm);},
+  quiet,again:()=>{if(ready())kick(0);},
+  // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
+  ask:()=>{const x=[...waits][0];return x?{f:x[0],name:name(x[0]),...x[1]}:null;},
+  answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);paint();kick(0);},
+  empty:async()=>!(await tx(['docs'],'readonly',D=>rq(D.count()))),
+  async clear(){prog=null;clearTimeout(tm);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}}};
+};

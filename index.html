@@ -15,7 +15,7 @@
 <main id="home">
 <header>
 <h1>Teacher's Pet</h1>
-<p class="warn">Test page. Type made-up things only: no student names, no grades.</p>
+<p class="warn">Test page: made-up data only. No student names, no grades, no backup file with real data.</p>
 </header>
 
 <section>
@@ -25,28 +25,28 @@
 </section>
 
 <section>
-<h2>2. One note on every device</h2>
-<label for="note">A made-up note</label>
-<textarea id="note" rows="3" maxlength="2000" placeholder="For example: blue elephant 12"></textarea>
-<div class="row"><button id="save" class="main" disabled>Save to Drive</button><button id="read" disabled>Read from Drive</button></div>
-<p id="notesay" role="status">Sign in first.</p>
-<div id="newer" hidden>
-<p><strong>In Drive now:</strong></p>
-<p id="newertext"></p>
-<button id="usenewer">Use this one (replaces what is in the box)</button>
-</div>
+<h2>2. Teacher's Pet</h2>
+<ul id="programs"></ul>
+<p id="progsay" role="status"></p>
+<p>Your data: <span id="datasay" role="status"></span></p>
+<p class="soft">To come back to this page: Control Room, Backup, Close Teacher's Pet.</p>
 </section>
 
 <section>
-<h2>3. The program from Drive</h2>
-<ul id="programs"></ul>
-<p id="progsay" role="status"></p>
+<h2>Seldom needed</h2>
 <details>
-<summary>Put a program file in Drive (once, on the home PC)</summary>
-<p>Choose both files in the program folder on the home PC.</p>
+<summary>Put a new program file in Drive (home PC)</summary>
+<p>Choose the file teachers-pet in the program folder on the home PC.</p>
 <input type="file" id="file" multiple accept=".tpz" aria-label="Program files" disabled>
 </details>
-<p><button id="forget">Remove the copies kept on this device</button></p>
+<details>
+<summary>Sign out and clear this device</summary>
+<div class="row"><button id="clear">Clear this device…</button><button id="forget">Remove only the program's copy</button></div>
+<div id="clearask" hidden>
+<p id="cleartext"></p>
+<div class="row"><button id="clearno" class="main">Cancel</button><button id="clearyes">Clear this device</button></div>
+</div>
+</details>
 </section>
 
 <section>
@@ -57,10 +57,11 @@
 </main>
 
 <div id="stage" hidden>
-<div id="strip"><span id="striptext">Test: made-up data only. What you type in it stays on this device for now.</span><button id="close">Close</button></div>
+<div id="strip"><span id="striptext">An older version or a test: what you do in it stays on this device.</span><button id="close">Close</button></div>
 <iframe id="frame" title="Program"></iframe>
 </div>
 <script src="program.js"></script>
+<script src="data.js"></script>
 <script src="page.js"></script>
 </body>
 </html>

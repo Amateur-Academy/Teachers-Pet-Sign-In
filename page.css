@@ -10,16 +10,14 @@ h2{margin:0 0 8px;font-size:19px}
 p{margin:0 0 10px;overflow-wrap:anywhere}
 .warn{color:var(--warn);font-weight:600}
 section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
-label{display:block;margin-bottom:4px;color:var(--soft)}
-textarea{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px;resize:vertical}
+.soft{color:var(--soft);font-size:15px}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}
 button{font:inherit;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
 button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 @media(prefers-color-scheme:dark){button.main{color:#0c1a2b}}
 button:disabled{opacity:.45;cursor:default}
-button:focus-visible,textarea:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
-#newer{border-left:4px solid var(--warn);padding-left:12px;margin-top:12px}
-#newertext{white-space:pre-wrap}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+#clearask{border-left:4px solid var(--warn);padding-left:12px;margin-top:12px}
 #programs{list-style:none;margin:0;padding:0}
 #programs li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
 #programs small{display:block;color:var(--soft)}
