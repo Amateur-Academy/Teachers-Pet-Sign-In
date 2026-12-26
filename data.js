@@ -54,12 +54,12 @@ async function blob(id){const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));
 
 // ---- Drive
 const mark=o=>({tps:X.SPACE,...o}),known=()=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and trashed=false`);
-let folders={};
+let folders={};const OPEN='Open PDFs';
 // Found by their marks, never by name or place: the user may rename and move them, also each one by itself (plan 5.2). The real space makes all of them
 // at once, so that none has to be made later at the old place. Its backups folder has a name of its own, apart from the PC's "Backups".
 const FOLD=X.REAL?['Data','Files','Backups','Program','Gradebook']:[],called=n=>X.REAL&&n==='Backups'?'Backups from the page':n;
 async function folder(n){if(folders[n])return folders[n];const all=await known(),of=k=>{const f=all.find(x=>x.appProperties.tpd===k);return f&&f.id;};
-  if(of(n))return folders[n]=of(n);
+  if(of(n))return folders[n]=of(n);if(n===OPEN)return folders[n]=await X.make(n,mark({tpd:n}),await folder('Backups'));
   const root=of('root')||await X.make(X.FOLDER,mark({tpd:'root'}),null);for(const k of new Set([...FOLD,n]))folders[k]=of(k)||await X.make(called(k),mark({tpd:k}),root);return folders[n];}
 // One steady copy of a file: the version is asked before and after reading
 async function read(r){for(let i=0;i<3;i++){const t=await(await X.body(r.id)).text(),m=await X.meta(r.id);if(!m||m.trashed)throw new Stop('gone');
@@ -175,6 +175,47 @@ async function songsDown(all){const D=await docsOf('sounds');if([...D.values()].
   for(const k of await songIds()){const o=await song(k);if(!o)continue;if(o.del){const id=o.up&&o.up!=='?'?o.up:(all.find(x=>x.appProperties.tpa===o.id)||{}).id;if(id)await X.trash(id);await tx(['blobs'],'readwrite',B=>B.delete(o.id));}
     else if(o.up&&o.up!=='here'&&o.b)await tx(['blobs'],'readwrite',B=>B.delete(o.id));}}
 
+// ---- Open PDFs as files of their own (docs/PLAN-backup-big-pdfs.md in the program's repository). Known by their SHA-256 (mark tpo), so the same bytes go up once.
+// Read, sent and fetched in the parts they are stored in, never all at once. '~pdf' in the database: this device's name for the marks, and which file is which PDF here.
+const PDFS='~pdf',KEEPDAYS=14,no=c=>Object.assign(new Error(c),{code:c});let swept=0;
+const pdfRec=fn=>tx(['files'],'readwrite',async F=>{const o=await rq(F.get(PDFS))||{f:PDFS,dev:uid(),m:{}};if(fn)fn(o.m);F.put(o);return o;});
+const K256=(()=>{const k=[],p=[];for(let n=2;k.length<64;n++)if(p.every(q=>n%q)){p.push(n);const f=Math.cbrt(n);k.push((f-Math.floor(f))*4294967296|0);}return k;})();
+function sha256(){const h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19].map(x=>x|0),w=new Int32Array(64),rest=new Uint8Array(64);let r=0,n=0;
+  const block=(b,o)=>{for(let i=0;i<16;i++,o+=4)w[i]=b[o]<<24|b[o+1]<<16|b[o+2]<<8|b[o+3];
+    for(let i=16;i<64;i++){const x=w[i-15],y=w[i-2];w[i]=w[i-16]+w[i-7]+((x>>>7|x<<25)^(x>>>18|x<<14)^x>>>3)+((y>>>17|y<<15)^(y>>>19|y<<13)^y>>>10)|0;}
+    let[a,b1,c,d,e,f,g,z]=h;for(let i=0;i<64;i++){const t=z+((e>>>6|e<<26)^(e>>>11|e<<21)^(e>>>25|e<<7))+(e&f^~e&g)+K256[i]+w[i]|0,u=((a>>>2|a<<30)^(a>>>13|a<<19)^(a>>>22|a<<10))+(a&b1^a&c^b1&c)|0;z=g;g=f;f=e;e=d+t|0;d=c;c=b1;b1=a;a=t+u|0;}
+    h[0]=h[0]+a|0;h[1]=h[1]+b1|0;h[2]=h[2]+c|0;h[3]=h[3]+d|0;h[4]=h[4]+e|0;h[5]=h[5]+f|0;h[6]=h[6]+g|0;h[7]=h[7]+z|0;};
+  const add=b=>{n+=b.length;let i=0;if(r){while(r<64&&i<b.length)rest[r++]=b[i++];if(r<64)return;block(rest,0);r=0;}for(;i+64<=b.length;i+=64)block(b,i);while(i<b.length)rest[r++]=b[i++];};
+  return{add,end(){const m=n,p=new Uint8Array((r<56?64:128)-r);p[0]=128;new DataView(p.buffer).setUint32(p.length-8,Math.floor(m/536870912));new DataView(p.buffer).setUint32(p.length-4,m<<3>>>0);add(p);return h.map(x=>(x>>>0).toString(16).padStart(8,'0')).join('');}};}
+const part=async(id,skip)=>{const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));if(!o||!o.b||o.del)throw no('gone');return new Uint8Array(o.b,skip);};
+const pdfHas=async ids=>{const m=(await pdfRec()).m;return Object.keys(m).find(s=>m[s].k.includes(ids[0]))||'';};
+const pdfs=sha=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and appProperties has { key='tpo' and value='${sha}' } and trashed=false`);
+async function pdfSend({ids,skip,name},tell){if(!X.signedIn())throw no('sign');
+  const R=await pdfRec(),d='d_'+R.dev;let sha=await pdfHas(ids),size=sha?R.m[sha].size:0;
+  if(!sha){const h=sha256();for(const id of ids){const b=await part(id,skip);size+=b.length;h.add(b);}sha=h.end();}
+  let r=R.m[sha]?await X.meta(R.m[sha].id):null;if(!r||r.trashed||+r.size!==size)r=(await pdfs(sha)).find(x=>+x.size===size)||null;
+  if(r){if(r.appProperties[d]!=='open')await X.props(r.id,{[d]:'open'});}
+  else{const nm=String(name||'Untitled').slice(0,150);
+    r=await X.big({name:/\.pdf$/i.test(nm)?nm:nm+'.pdf',parents:[await folder(OPEN)],appProperties:mark({tpo:sha,[d]:'open'})},size,(await part(ids[0],skip)).length,i=>part(ids[i],skip),a=>{try{tell(a,size);}catch{}});
+    if(+r.size!==size||(r.sha256Checksum&&r.sha256Checksum!==sha)){await X.trash(r.id);throw no('bad');}}
+  await pdfRec(m=>{m[sha]={id:r.id,size,k:[...new Set([...(m[sha]?m[sha].k:[]),ids[0]])]};});return{id:r.id,sha,size};}
+// A PDF of a backup file: into this device's store in parts of the program's size, each with the program's few bytes in front. Nothing in Drive is changed here.
+async function pdfGet({id,sha,size},len,head,tell){if(!/^[\w-]{1,200}$/.test(id)||!/^[0-9a-f]{64}$/.test(sha)||!(size>0)||!(len>0))throw no('odd');
+  let r=await X.meta(id);if(!r||+r.size!==size)r=(await pdfs(sha)).find(x=>+x.size===size)||null;if(!r)throw no('gone');
+  const ids=[],h=sha256();try{for(let at=0;at<size;at+=len){const n=Math.min(len,size-at),b=await X.part(r.id,at,n),q=new Uint8Array(head.length+n),i='a'+uid();h.add(b);q.set(head);q.set(b,head.length);
+      await tx(['blobs'],'readwrite',B=>B.put({id:i,type:'application/pdf',b:q.buffer,up:'here'}));ids.push(i);try{tell(at+n,size);}catch{}}
+    if(h.end()!==sha)throw no('bad');}catch(e){await tx(['blobs'],'readwrite',B=>{for(const i of ids)B.delete(i);}).catch(()=>{});throw e;}
+  await pdfRec(m=>{m[sha]={id:r.id,size,k:[...(m[sha]?m[sha].k:[]),ids[0]],...(r.trashed?{back:1}:{})};});return ids;}
+// The keep rule: open here or not is written on the file; open nowhere and closed for 14 days everywhere: to the bin
+async function pdfSweep(all){const F=all.filter(r=>r.appProperties.tpo),R=await tx(['files'],'readonly',S=>rq(S.get(PDFS)));if(!F.length&&!(R&&Object.keys(R.m).length))return;
+  const now=Date.now();if(R){const d='d_'+R.dev,here=new Set(await songIds());
+    for(const[s,e]of Object.entries(R.m)){const open=e.k.some(k=>here.has(k)),r=F.find(x=>x.id===e.id);
+      if(!r){const x=await X.meta(e.id);if(x&&x.trashed&&open&&e.back){await X.props(e.id,{[d]:'open'},false);await pdfRec(m=>{if(m[s])delete m[s].back;});}else if(!x||!open)await pdfRec(m=>{delete m[s];});continue;}
+      if(open){if(r.appProperties[d]!=='open'){await X.props(r.id,{[d]:'open'});r.appProperties[d]='open';}}
+      else{if(r.appProperties[d]==='open'){await X.props(r.id,{[d]:String(now)});r.appProperties[d]=String(now);}await pdfRec(m=>{if(m[s]&&!m[s].k.some(k=>!e.k.includes(k)))delete m[s];});}}}
+  for(const r of F){const v=Object.keys(r.appProperties).filter(k=>k.startsWith('d_')).map(k=>r.appProperties[k]);if(v.length&&v.every(x=>+x>0)&&Math.max(...v.map(Number))<now-KEEPDAYS*864e5)await X.trash(r.id);}}
+async function pdfLeave(){const R=await tx(['files'],'readonly',F=>rq(F.get(PDFS)));if(R)for(const e of Object.values(R.m))await X.props(e.id,{['d_'+R.dev]:String(Date.now())}).catch(()=>{});}
+
 // ---- A backup file was read on this device (moving over, plan 5.5). Nothing of it goes to Drive before the user has compared the numbers:
 // the record '~hold' in the database stops every round, also after a reload. sent = the user has tapped Save to Drive; the check of what arrived is still to come.
 let held=null;
@@ -222,7 +263,7 @@ function round(first){if(busy)return busy.then(()=>{if(dirtyN||more)kick(300);})
         const all=await known(),R=new Map();for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
         const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
         for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
-        await songsDown(all);if(!again)break;}
+        await songsDown(all);if(Date.now()-swept>216e5){swept=Date.now();await pdfSweep(all).catch(()=>{});}if(!again)break;}
       tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick([1500,3000,6000,10000][Math.min(laters++,3)]);else{laters=0;if(again)kick(3000);}}
     catch(e){if(X.signedIn()){folders={};err=e&&e.name==='QuotaExceededError'?'full':'fail';kick([5,15,60][Math.min(tries++,2)]*1000);}}
     finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;paint();}})();return busy;}
@@ -242,7 +283,7 @@ function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.unt
 const paint=()=>X.changed(state());
 
 return{folder,fileOf,name,state,paint,kick,round,dirtyFiles,
-  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob},
+  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet},pdfLeave,
   attach(p){prog=p;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
@@ -250,5 +291,5 @@ return{folder,fileOf,name,state,paint,kick,round,dirtyFiles,
   answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);paint();kick(0);},
   empty:async()=>!(await tx(['docs'],'readonly',D=>rq(D.count()))),
   async clear(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}
-    held=null;folders={};waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=0;err=seen='';}};
+    held=null;folders={};waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=swept=0;err=seen='';}};
 };

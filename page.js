@@ -62,7 +62,7 @@ async function api(url,o={}){
   if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}
   const r=await fetch(url,{...o,headers:{...(o.headers||{}),authorization:'Bearer '+token}});
   if(r.status===401){drop();throw Object.assign(new Say('Google wants you to sign in again.'),{code:'sign'});}
-  if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st});}
+  if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st,why});}
   return r;
 }
 const META='id,name,headRevisionId,modifiedTime,size,appProperties';
@@ -84,6 +84,23 @@ async function send(id,meta,blob){
   const to=s.headers.get('location')||'';if(!to.startsWith(UP))throw new Say('Drive did not say where to send the file.');
   return await(await api(to,{method:'PUT',headers:{'content-type':blob.type},body:blob})).json();
 }
+// A big file in parts of one size: a cut asks Drive how much it has and goes on there. get(i) gives part i; the file is there only when all of it has come.
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function big(meta,size,len,get,tell){let to='',at=0,bad=0;const F='?uploadType=resumable&fields=id,name,size,sha256Checksum,appProperties',quota=w=>/quota/i.test(w||'')&&!/rate|user/i.test(w);
+  const ask=(body,range)=>{if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}return fetch(to,{method:'PUT',headers:{authorization:'Bearer '+token,'content-range':'bytes '+range+'/'+size},...(body?{body}:{})});};
+  // Drive's answer: the finished file, or how far it is. Google may not let a page read how far (range): then a sent part counts as come, and after a cut it starts again
+  const word=async(r,sent)=>{if(r.ok)return await r.json();const g=/-(\d+)$/.exec(r.headers.get('range')||'');
+    if(r.status===308){if(g)at=+g[1]+1;else if(sent)at+=sent;else to='';return null;}
+    if(r.status===401){drop();throw Object.assign(new Say('Google wants you to sign in again.'),{code:'sign'});}
+    let why='';try{why=(await r.json()).error.errors[0].reason;}catch{}if(quota(why))throw Object.assign(new Say('Google Drive is full.'),{code:'full'});
+    if([400,404,410].includes(r.status))to='';throw new Error('upload '+r.status);};
+  for(;;){try{
+      if(!to){const s=await api(UP+F,{method:'POST',headers:{'content-type':'application/json','x-upload-content-type':'application/pdf','x-upload-content-length':String(size)},body:JSON.stringify(meta)});to=s.headers.get('location')||'';at=0;if(!to.startsWith(UP)){to='';throw new Error('where');}}
+      if(at>=size){const f=await word(await ask(null,'*'),0);if(f)return f;if(at>=size)throw new Error('end');continue;}
+      const b=(await get(Math.floor(at/len))).subarray(at%len),f=await word(await ask(b,at+'-'+(at+b.length-1)),b.length);if(f)return f;bad=0;tell(at);
+    }catch(e){if(e.code)throw e;if(quota(e.why))throw Object.assign(new Say('Google Drive is full.'),{code:'full'});if(++bad>5)throw e;
+      await pause([1,3,8,15,30][bad-1]*1000*(window.__fast||1));if(to)try{const f=await word(await ask(null,'*'),0);if(f)return f;}catch(x){if(x.code)throw x;}}}}
+async function slice(id,at,n){for(let i=0;;i++)try{const b=new Uint8Array(await(await api(API+'/'+enc(id)+'?alt=media',{headers:{range:'bytes='+at+'-'+(at+n-1)}})).arrayBuffer());if(b.length!==n)throw new Error('cut');return b;}catch(e){if(e.code||i>3||(e.status>=400&&e.status<500&&e.status!==429))throw e;await pause([1,3,8,15][i]*1000*(window.__fast||1));}}
 const put=async(old,kind,name,blob)=>send(old&&old.id,old?{}:{name,parents:[await folder()],appProperties:{tp:kind}},blob);
 
 // ---- The data (data.js). It gets these calls, never the token
@@ -93,7 +110,8 @@ const DATA=window.TP_DATA({SPACE,FOLDER,REAL,device,signedIn,until:()=>until,why
   async meta(id){try{return await one(await api(API+'/'+enc(id)+'?fields=trashed,'+META));}catch(e){if(e.status===404)return null;throw e;}},
   body:(id,rev)=>api(API+'/'+enc(id)+(rev?'/revisions/'+enc(rev):'')+'?alt=media'),
   revisions:async id=>(await one(await api(API+'/'+enc(id)+'/revisions?pageSize=1000&fields=revisions(id)'))).revisions.map(x=>x.id),
-  put:send,
+  put:send,big,part:slice,
+  props:(id,appProperties,trashed)=>api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties,...(trashed===undefined?{}:{trashed})})}),
   make:async(name,appProperties,parent)=>(await one(await api(API+'?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,appProperties,mimeType:'application/vnd.google-apps.folder',...(parent?{parents:[parent]}:{})})}))).id,
   trash:async id=>{try{await api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:'{"trashed":true}'});}catch(e){if(e.status!==404)throw e;}},
   changed(s){$('datasay').textContent=s.t+'.'+(s.more?' '+s.more:'')+(s.savedAt?' Last saved to Google Drive at '+clock(s.savedAt)+'.':'');if(told)try{told(s);}catch{}}});
@@ -232,7 +250,7 @@ async function wipe(){await DATA.clear();localStorage.clear();sessionStorage.cle
   for(const d of new Set([...await dbNames(),'tp-data-test','tp-data-real','teachers-pet','inkpad-restore']))await new Promise(r=>{const q=indexedDB.deleteDatabase(d);q.onsuccess=q.onerror=q.onblocked=r;});
   localStorage.setItem('tp-space',SPACE);}
 $('clearyes').onclick=async()=>{
-  $('clearask').hidden=true;signOut();await wipe();
+  $('clearask').hidden=true;if(signedIn())await Promise.race([DATA.pdfLeave().catch(()=>{}),pause(5000)]);signOut();await wipe();
   for(const k of await caches.keys())if(k===KEEP||k.startsWith('tp-app-'))await caches.delete(k);
   log('This device is cleared.');list();DATA.paint();};
 $('forget').onclick=async()=>{for(const k of await caches.keys())if(k===KEEP||k.startsWith('tp-app-'))await caches.delete(k);log('Copies on this device removed.');list();};

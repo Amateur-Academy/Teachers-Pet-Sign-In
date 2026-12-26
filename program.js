@@ -1,6 +1,6 @@
 // Written by Teacher's Pet's tools/one-page/make-program.js: the only programs this page runs (newest first).
 window.TP_PROGRAMS={
- "published": "Dec 25, 2026",
+ "published": "Dec 26, 2026",
  "list": [
   {
    "id": "small",
@@ -14,8 +14,8 @@ window.TP_PROGRAMS={
    "id": "teachers-pet",
    "name": "Teacher's Pet",
    "sha256": [
-    "90898439a61055c11d7ab0da3e8c57dcb75a0fa4ea858c0cd4370f45f4eaac63",
-    "06d02c30b18479ffbd6cec501a6d877071d7d214896f572f929afec339e37c25"
+    "4c045e3e64f71bc2dcc16bd229a0031b78ac2c49554244ad2bd7c706c9e32c76",
+    "90898439a61055c11d7ab0da3e8c57dcb75a0fa4ea858c0cd4370f45f4eaac63"
    ]
   }
  ]
