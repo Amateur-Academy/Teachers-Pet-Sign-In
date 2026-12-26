@@ -58,8 +58,10 @@ let folders={};const OPEN='Open PDFs';
 // Found by their marks, never by name or place: the user may rename and move them, also each one by itself (plan 5.2). The real space makes all of them
 // at once, so that none has to be made later at the old place. Its backups folder has a name of its own, apart from the PC's "Backups".
 const FOLD=X.REAL?['Data','Files','Backups','Program','Gradebook']:[],called=n=>X.REAL&&n==='Backups'?'Backups from the page':n;
-async function folder(n){if(folders[n])return folders[n];const all=await known(),of=k=>{const f=all.find(x=>x.appProperties.tpd===k);return f&&f.id;};
-  if(of(n))return folders[n]=of(n);if(n===OPEN)return folders[n]=await X.make(n,mark({tpd:n}),await folder('Backups'));
+// One at a time: two that find no folder at the same moment would make two
+let foldQ=Promise.resolve();const folder=n=>{const r=foldQ.then(()=>folderNow(n));foldQ=r.catch(()=>{});return r;};
+async function folderNow(n){if(folders[n])return folders[n];const all=await known(),of=k=>{const f=all.find(x=>x.appProperties.tpd===k);return f&&f.id;};
+  if(of(n))return folders[n]=of(n);if(n===OPEN)return folders[n]=await X.make(n,mark({tpd:n}),await folderNow('Backups'));
   const root=of('root')||await X.make(X.FOLDER,mark({tpd:'root'}),null);for(const k of new Set([...FOLD,n]))folders[k]=of(k)||await X.make(called(k),mark({tpd:k}),root);return folders[n];}
 // One steady copy of a file: the version is asked before and after reading
 async function read(r){for(let i=0;i<3;i++){const t=await(await X.body(r.id)).text(),m=await X.meta(r.id);if(!m||m.trashed)throw new Stop('gone');
@@ -248,7 +250,7 @@ function kick(ms){clearTimeout(tm);tm=setTimeout(()=>{tm=0;round().catch(()=>{})
 // Not while hidden, signed out, without internet, or while a round or a retry is on its way. It never asks Google for a new pass.
 let every=0,looking=false,seen='';
 async function look(){if(looking||busy||tm||holding()||document.hidden||navigator.onLine===false||!X.signedIn()||!ready())return;looking=true;
-  try{const R=new Map();for(const r of await known()){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}
+  try{const R=new Map(),all=await known();seat(all);for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}
     const L=new Map((await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>[x.f,x])),n=[];
     for(const[f,r]of R){const l=L.get(f);if(!l||l.id!==r.id||l.base!==r.headRevisionId)n.push(f+' '+r.id+' '+r.headRevisionId);}
     for(const[f,l]of L)if(l.id&&!R.has(f))n.push(f+' gone');
@@ -260,7 +262,7 @@ async function dirtyFiles(){const s=new Set();for(const o of await tx(['docs'],'
 function round(first){if(busy)return busy.then(()=>{if(dirtyN||more)kick(300);});clearTimeout(tm);tm=0;if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
   busy=(async()=>{const stops=[];try{await getHold();paint();if(holding())return;
       for(let i=0;i<5;i++){again=later=more=false;stops.length=0;await songsUp();
-        const all=await known(),R=new Map();for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
+        const all=await known(),R=new Map();if(!i)seat(all);for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
         const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
         for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
         await songsDown(all);if(Date.now()-swept>216e5){swept=Date.now();await pdfSweep(all).catch(()=>{});}if(!again)break;}
@@ -268,8 +270,48 @@ function round(first){if(busy)return busy.then(()=>{if(dirtyN||more)kick(300);})
     catch(e){if(X.signedIn()){folders={};err=e&&e.name==='QuotaExceededError'?'full':'fail';kick([5,15,60][Math.min(tries++,2)]*1000);}}
     finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;paint();}})();return busy;}
 
+// ---- One device at a time (plan 5.12). Each device has a small file of its own in Data (mark tpu): its name, a claim number, open or closed; Drive's time of that
+// file says when the device was last used. The highest claim is the device in use. Only this device writes its own file, so no two overwrite each other, and no
+// device's clock counts. Another one in use: this one is for looking only (away), and its unsaved work still goes to Drive. Nothing here locks: Use here always works.
+const ACTIVE=600000,BEAT=180000,OLD=30*864e5;
+let away=null,use=null;
+const useNew=()=>{use={me:'',n:0,on:false,at:0,id:'',made:0,off:null,want:'',seen:new Map(),q:Promise.resolve(),taking:false,gone:false,swept:false};away=null;};useNew();
+const above=(a,b)=>a.c!==b.c?a.c>b.c:a.u>b.u;
+const topOf=()=>[...use.seen.values()].filter(x=>x.u!==use.me).reduce((m,x)=>!m||above(x,m)?x:m,null),lastClaim=()=>Math.max(use.n,0,...[...use.seen.values()].map(x=>x.c));
+// What the list of files says. The list can be a moment behind: a claim once seen never goes back
+function useSee(all){let mine='';
+  for(const r of all){const a=r.appProperties,u=a.tpu;if(!u)continue;if(u===use.me)mine=mine||r.id;
+    const x={u,name:String(a.tpn||'').slice(0,30)||'another device',c:+a.tpc||0,on:a.tpo==='1',at:Date.parse(r.modifiedTime)||0},o=use.seen.get(u);
+    x.key=[u,x.c,x.on,x.at].join(' ');if(!o||x.c>o.c||(x.c===o.c&&x.at>=o.at))use.seen.set(u,x);}
+  if(mine)use.id=mine;else if(Date.now()-use.made>60000)use.id='';}
+async function useWrite(on){const t=Date.now(),old=use.seen.get(use.me),c=Math.max(use.n,old?old.c:0);
+  const r=await X.put(use.id||null,{...(use.id?{}:{name:'in-use-'+X.device+'.json',parents:[await folder('Data')]}),appProperties:mark({tpu:use.me,tpn:X.device,tpc:String(c),tpo:on?'1':'0'})},new Blob([JSON.stringify({device:X.device,claim:c,open:on})],{type:'application/json'}));
+  if(!use.id)use.made=t;use.id=r.id;use.on=on;use.at=t;const at=Date.parse(r.modifiedTime)||0;if(at)use.off=at-Date.now();
+  use.seen.set(use.me,{u:use.me,name:X.device,c,on,at,key:''});}
+const setAway=x=>{const k=away&&away.key;away=x;if(x||k)paint();};
+const claim=async()=>{const n=use.n;use.n=lastClaim()+1;try{await useWrite(true);}catch(e){use.n=n;throw e;}use.want='';setAway(null);
+  setTimeout(()=>{if(use.n&&!use.gone&&!busy)known().then(seat).catch(()=>{});},4000);};   // two that opened in the same second: seen at once, not after 30 seconds
+const seat=all=>use.q=use.q.then(()=>seatNow(all)).catch(()=>{});
+async function seatNow(all){if(!prog||!prog.used||use.taking||use.gone||!X.signedIn())return;
+  if(!use.me)use.me=(await pdfRec()).dev;useSee(all);const top=topOf(),used=prog.used();
+  if(use.n&&(!top||above({c:use.n,u:use.me},top))){setAway(null);if(!use.on||(used>use.at&&Date.now()-use.at>BEAT))await useWrite(true);
+    if(!use.swept&&use.off!==null){use.swept=true;for(const r of all)if(r.appProperties.tpu&&r.appProperties.tpu!==use.me&&Date.parse(r.modifiedTime)<Date.now()+use.off-OLD)await X.trash(r.id);}return;}
+  if(document.hidden)return;   // a sleeping device takes nothing over; it looks again when it comes back
+  if(!top||!top.on||use.want===top.key)return claim();
+  if(!use.n&&!away){if(use.off===null)await useWrite(false);   // only to learn Drive's time
+    if(use.off!==null&&Date.now()+use.off-top.at>ACTIVE)return claim();}
+  use.on=false;setAway({...top,first:!use.n});}
+// The user's tap. Without Google it works too: then the claim follows later, unless the other device was used again in the meantime
+async function useHere(){if(!away||use.taking)return;use.taking=true;use.want=away.key;paint();
+  try{if(X.signedIn()&&navigator.onLine!==false)await Promise.race([(async()=>{await use.q;while(busy)await busy;useSee(await known());const n=use.n;use.n=lastClaim()+1;try{await useWrite(true);}catch(e){use.n=n;throw e;}use.want='';await round();while(busy)await busy;})(),new Promise(r=>setTimeout(r,15000))]);}
+  catch{}finally{use.taking=false;away=null;paint();}}
+async function useLeave(){use.gone=true;await use.q;if(use.n&&!away&&use.on&&X.signedIn())await useWrite(false);}
+function useBye(){if(use.n&&!away&&use.on&&use.id&&X.signedIn()){use.on=false;X.bye(use.id,{tpo:'0'});}}
+const awayNow=()=>{if(!away)return null;const m=use.off===null?-1:Math.max(0,Math.floor((Date.now()+use.off-away.at)/60000));
+  return{who:away.name==='another device'?away.name:(away.name===X.device?'the other ':'the ')+away.name,here:X.device==='another device'?'device':X.device,ago:m<0?'':m<1?'just now':m===1?'1 minute ago':m<120?m+' minutes ago':Math.floor(m/60)+' hours ago',first:!!away.first,taking:use.taking};};
+
 // ---- What the pill shows
-function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.until()});
+function state(){const n=dirtyN!==0,aw=awayNow(),s=(k,t,more)=>({k,t,more,savedAt,until:X.until(),away:aw});
   if(sending)return s('wait','Saving…'+(left&&' '+left),'The backup file goes to Google Drive, then it is read back and compared.'+(left&&' Sound files: part '+left+'.'));
   if(holding())return s('hold','Check the backup','The data from the backup file is on this device only. Compare the numbers, then save it to Google Drive.');
   if(waits.size)return s('ask',[...waits.values()].some(w=>w.kind==='both')?'Two versions: choose':'Not saved: tap','');
@@ -277,19 +319,20 @@ function state(){const n=dirtyN!==0,s=(k,t,more)=>({k,t,more,savedAt,until:X.unt
   if(!X.signedIn())return s('sign','Sign in to save',X.why());
   if(navigator.onLine===false)return s(n?'wait':'ok',n?'Not saved yet':'Saved','No internet. Your work is on this device and goes to Google Drive by itself later.');
   if(err)return s('bad','Not saved',err==='odd'?'A file in Google Drive can\'t be read. Nothing is saved over it.':err==='full'?'This device has no room left.':'Google Drive does not answer. Your work is on this device; it tries again by itself.');
+  if(aw)return s('away','In use on '+aw.who,'This device is for looking only.'+(n?' Its last changes still go to Google Drive.':''));
   if(busy&&!checked)return s('wait','Checking…','');
   if(held&&!n)return s('hold','Check Drive','The data from the backup file is in Google Drive, but not all of it was compared yet.');
   return n?s('wait','Not saved yet','It goes to Google Drive in a moment.'+(left&&' Sound files: part '+left+'.')):s('ok','Saved',savedAt?'':'Nothing new to save.');}
 const paint=()=>X.changed(state());
 
 return{folder,fileOf,name,state,paint,kick,round,dirtyFiles,
-  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet},pdfLeave,
-  attach(p){prog=p;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);},
+  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
+  attach(p){prog=p;use.gone=false;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;use.n=0;use.on=use.gone=false;use.want='';away=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
   ask:()=>{const x=[...waits][0];return x?{f:x[0],name:name(x[0]),...x[1]}:null;},
   answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);paint();kick(0);},
   empty:async()=>!(await tx(['docs'],'readonly',D=>rq(D.count()))),
   async clear(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}
-    held=null;folders={};waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=swept=0;err=seen='';}};
+    held=null;folders={};useNew();waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=swept=0;err=seen='';}};
 };
