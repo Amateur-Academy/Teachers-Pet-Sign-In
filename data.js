@@ -54,14 +54,14 @@ async function blob(id){const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));
 
 // ---- Drive
 const mark=o=>({tps:X.SPACE,...o}),known=()=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and trashed=false`);
-let folders={};const OPEN='Open PDFs';
+let folders={};const OPEN='Open PDFs',UNDER={[OPEN]:'Backups',Students:'Gradebook',StudentCopies:'Students'};   // made later than the five, so inside one of them: those may have been moved
 // Found by their marks, never by name or place: the user may rename and move them, also each one by itself (plan 5.2). The real space makes all of them
 // at once, so that none has to be made later at the old place. Its backups folder has a name of its own, apart from the PC's "Backups".
 const FOLD=X.REAL?['Data','Files','Backups','Program','Gradebook']:[],called=n=>X.REAL&&n==='Backups'?'Backups from the page':n;
 // One at a time: two that find no folder at the same moment would make two
 let foldQ=Promise.resolve();const folder=n=>{const r=foldQ.then(()=>folderNow(n));foldQ=r.catch(()=>{});return r;};
 async function folderNow(n){if(folders[n])return folders[n];const all=await known(),of=k=>{const f=all.find(x=>x.appProperties.tpd===k);return f&&f.id;};
-  if(of(n))return folders[n]=of(n);if(n===OPEN)return folders[n]=await X.make(n,mark({tpd:n}),await folderNow('Backups'));
+  if(of(n))return folders[n]=of(n);if(UNDER[n])return folders[n]=await X.make(n==='StudentCopies'?'Copies':n,mark({tpd:n}),await folderNow(UNDER[n]));
   const root=of('root')||await X.make(X.FOLDER,mark({tpd:'root'}),null);for(const k of new Set([...FOLD,n]))folders[k]=of(k)||await X.make(called(k),mark({tpd:k}),root);return folders[n];}
 // One steady copy of a file: the version is asked before and after reading
 async function read(r){for(let i=0;i<3;i++){const t=await(await X.body(r.id)).text(),m=await X.meta(r.id);if(!m||m.trashed)throw new Stop('gone');
@@ -84,6 +84,7 @@ function joinPrefs(a,b,w){const[A,B,W]=[a,b,w].map(o=>flat(o.prefs)),kt={},prefs
   if(n)prefs['inkpad-settings']=JSON.stringify(set);return{...b,prefs,kt,at:Math.max(+a.at||0,+b.at||0)};}
 // Two sides that can be joined without a question: songs by their time, pen settings choice by choice, the backup note by the newer one
 function join(p,m,t,was){
+  if(/\/dwlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);return(+b.u||0)>(+a.u||0)?t:m;}catch{return null;}}
   if(/\/sheetlink$/.test(p)){try{const a=JSON.parse(m),b=JSON.parse(t);const x=JSON.parse(a.j),y=JSON.parse(b.j),d=(+y.lk||0)-(+x.lk||0);return d?(d>0?t:m):x.id===y.id?((+b.u||0)>(+a.u||0)?t:m):null;}catch{return null;}}   // the link set last; the same one: the newer note
   if(was==null&&/\/amateurpdf$/.test(p))return t;const x=JSON.parse(m),y=JSON.parse(t);
   if(/\/amateurpdf$/.test(p)){const w=JSON.parse(was),ob=o=>o&&o.prefs&&typeof o.prefs==='object';if(ob(x)&&ob(y)&&ob(w))return JSON.stringify(joinPrefs(x,y,w));}

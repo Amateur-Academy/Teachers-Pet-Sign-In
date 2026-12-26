@@ -14,8 +14,8 @@ window.TP_PROGRAMS={
    "id": "teachers-pet",
    "name": "Teacher's Pet",
    "sha256": [
-    "1f8510535d54d25e0019ddf7a25f1530d3f6e472b038cc755dc7d757205734ed",
-    "0603abf1ac17203a3842660d629f182aedd7027edb11a983164850c0d383c85f"
+    "7bb0f4129371aba19743e2a964ab2519d6e82ef04916cc4979e73c8341096ff3",
+    "1f8510535d54d25e0019ddf7a25f1530d3f6e472b038cc755dc7d757205734ed"
    ]
   }
  ]

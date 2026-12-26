@@ -145,6 +145,7 @@ async function pick(o){
     const v=await said;if(!v)return null;if(v.bad||!v.ok||!v.ok.id)throw oops('picker',"Google's window for choosing a file did not work.");
     let f;try{f=await one(await api(API+'/'+enc(v.ok.id)+'?fields=id,name,mimeType,webViewLink,appProperties'));}catch(e){if(e.status)throw oops('picker','Google did not let this page open that file ('+e.status+').');throw e;}
     if(f.mimeType!=='application/vnd.google-apps.spreadsheet')throw oops('wrong','That is not a Google Sheet.');
+    if(f.appProperties&&/^student/.test(f.appProperties.tpk||''))throw oops('wrong',"That is Teacher's Pet's own workbook with the students' contacts, not the Sheet that is asked for.");
     if(f.appProperties&&(f.appProperties.tpg||f.appProperties.tpf))throw oops('wrong',"That is Teacher's Pet's own gradebook, not the Sheet that is asked for.");
     kinds.delete(f.id);
     try{await api(API+'/'+enc(f.id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties:{tps:SPACE,tpk:o.kind}})});}
@@ -157,9 +158,26 @@ $('pickno').onclick=()=>{if(picking)picking(null);};
 // What a file is for. Asked from Drive once per opening of the page; ours without the mark (the gradebook) stay as they were
 const kinds=new Map();
 async function kindOf(id){if(!kinds.has(id)){const p=(await one(await api(API+'/'+enc(id)+'?fields=appProperties'))).appProperties||{};kinds.set(id,p.tpg?'':p.tpk||'');}return kinds.get(id);}
+// The students' workbook (tpk=students; plan-roster-workbook 13): single rows are changed, rows and tabs added; never a whole tab, never a delete, whatever the program asks. Its copies (tpk=studentcopy) are only read.
+const STUD="Teacher's Pet Students",STABS=['Students','Contacts','Log','Lists','Colleagues','History'],XLSX='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const noStud=()=>oops('refused',"In the students' workbook only single rows are changed and new ones added.");
+const mine=()=>{if(DATA.isAway())throw oops('away','Another device is in use. This one only looks.');};
+function studRow(range,values){const m=/^'(\w+)'!A(\d+):[A-Z]{1,2}(\d+)$/.exec(range);if(!m||!STABS.includes(m[1])||m[1]==='History'||m[2]!==m[3]||+m[2]<2||!Array.isArray(values)||values.length!==1)throw noStud();mine();}
+function studBatch(L){const made=new Set();mine();for(const r of L){const n=Object.keys(r),a=r[n[0]];if(n.length!==1)throw noStud();
+  if(n[0]==='addSheet'&&STABS.includes(a.properties.title))made.add(a.properties.sheetId);
+  else if(!(n[0]==='updateCells'&&made.has(a.start.sheetId)&&!a.start.rowIndex&&a.rows.length===1))throw noStud();}}
+async function append(a){if(!STABS.some(t=>a.range==="'"+t+"'!A1")||!Array.isArray(a.values)||!a.values.length||a.values.length>200||await kindOf(a.spreadsheetId)!=='students')throw noStud();mine();
+  return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS',sent('POST',{values:a.values}));}
+// A copy of the day (or one by hand, with a time), as a Sheet and as an .xlsx file that Google Drive brings to the PC. What is there of today's is kept; what is missing is made
+async function studCopy(a){const m=/^Teacher's Pet Students (\d{4}-\d\d-\d\d)( \d{4} [a-z ]{1,30})?$/.exec(a.title||'');if(!m||await kindOf(a.fileId)!=='students')throw noStud();mine();
+  const day=m[2]?'hand':m[1],was=m[2]?[]:await marked('tpy',day),x=f=>/\.xlsx$/.test(f.name),meta=n=>({name:n,appProperties:{tps:SPACE,tpk:'studentcopy',tpy:day}}),parents=[await DATA.folder('StudentCopies')];
+  const c=was.find(f=>!x(f))||await one(await api(API+'/'+enc(a.fileId)+'/copy?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...meta(a.title),parents})}));kinds.set(c.id,'studentcopy');
+  if(!was.some(x)){const b=await(await api(API+'/'+enc(c.id)+'/export?mimeType='+enc(XLSX))).blob();if(!b.size)throw oops('server_unavailable','The copy came back empty.');
+    const f=await send(null,{...meta(a.title+'.xlsx'),parents},new Blob([b],{type:XLSX}));if(+f.size!==b.size)throw oops('server_unavailable','The copy did not arrive complete.');}
+  return asFile(c);}
 const VERS=/^'versions'(![A-Z]+\d*(:[A-Z]+\d*)?)?$/i,only=()=>oops('refused','In that Sheet only the tab Versions may be read or changed.');
-async function mayWrite(id,range){const k=await kindOf(id);if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k==='exam'&&!VERS.test(range))throw only();}
-async function mayBatch(id,L){const k=await kindOf(id);if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k!=='exam')return;
+async function mayWrite(id,range,values){const k=await kindOf(id);if(k==='students')return studRow(range,values);if(k==='studentcopy')throw noStud();if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k==='exam'&&!VERS.test(range))throw only();}
+async function mayBatch(id,L){const k=await kindOf(id);if(k==='students')return studBatch(L);if(k==='studentcopy')throw noStud();if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k!=='exam')return;
   const have=((await sheet(enc(id)+'?fields=sheets.properties(sheetId,title)')).sheets||[]).map(x=>x.properties),v=have.find(x=>/^versions$/i.test(x.title));let tab=v?v.sheetId||0:null;
   for(const r of L){const n=Object.keys(r),a=r[n[0]];if(n.length!==1)throw only();
     if(n[0]==='addSheet'){if(tab!==null||a.properties.title!=='Versions')throw only();tab=a.properties.sheetId;}
@@ -168,7 +186,7 @@ async function mayBatch(id,L){const k=await kindOf(id);if(k==='roster')throw oop
     else throw only();}}
 const SHEETS='https://sheets.googleapis.com/v4/spreadsheets/',GINFO='id,name,parents,webViewLink,trashed,createdTime,modifiedTime,size';
 const oops=(code,m)=>Object.assign(new Say(m),{code});
-const asFile=f=>({id:f.id,title:f.name,parentId:(f.parents||[])[0],viewUrl:f.webViewLink,createdTime:f.createdTime,modifiedTime:f.modifiedTime,fileSize:f.size});
+const asFile=f=>({id:f.id,title:f.name,parentId:(f.parents||[])[0],viewUrl:f.webViewLink,createdTime:f.createdTime,modifiedTime:f.modifiedTime,fileSize:f.size,trashed:!!f.trashed});
 const marked=async(k,v)=>(await one(await api(API+'?'+new URLSearchParams({q:`appProperties has { key='tps' and value='${SPACE}' } and appProperties has { key='${k}' and value='${v}' } and trashed=false`,orderBy:'createdTime',pageSize:'10',fields:`files(${GINFO})`})))).files;
 const BACKUP=/^Teachers-Pet-backup-(\d{4}-\d\d-\d\d)(-\d{4})?-page\.json$/;
 async function search(q){let m;
@@ -176,9 +194,13 @@ async function search(q){let m;
   if(m=/^title = '(Grades|Backups)' and parentId = 'root' and /.exec(q))return[{id:await DATA.folder(m[1]==='Grades'?'Gradebook':'Backups'),title:m[1]}];
   if(/^parentId = '[^']+' and mimeType = 'application\/vnd\.google-apps\.spreadsheet'/.test(q)||/^\(title contains 'Teacher\\'s Pet Data'/.test(q))return(await marked('tpg','book')).map(asFile);
   if((m=/^title = '([^']+)'$/.exec(q))&&(m=BACKUP.exec(m[1]))&&!m[2])return(await marked('tpb',m[1])).map(asFile);
+  if(/^title = 'Teacher\\'s Pet Students' and mimeType = 'application\/vnd\.google-apps\.spreadsheet'/.test(q))return(await marked('tpk','students')).map(asFile);
   throw oops('not_available','This search is not there in this version.');}
 async function create(a){const b=BACKUP.exec(a.title||'');
   if(b&&a.contentMimeType==='application/json')return asFile(await send(null,{name:a.title,parents:[await DATA.folder('Backups')],appProperties:{tps:SPACE,tpb:b[2]?'hand':b[1]}},new Blob([a.textContent],{type:'application/json'})));
+  if(a.title===STUD&&a.contentMimeType==='application/vnd.google-apps.spreadsheet'){mine();const w=(await marked('tpk','students'))[0];if(w)return asFile(w);
+    const f=await one(await api(API+'?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:STUD,mimeType:a.contentMimeType,parents:[await DATA.folder('Students')],appProperties:{tps:SPACE,tpk:'students'}})}));
+    return asFile((await marked('tpk','students'))[0]||f);}
   if(a.contentMimeType!=='text/csv')throw oops('not_available','This file is not made in this version.');
   // One workbook, not two: asked before and after making it. Two devices in the same second: the oldest counts, the other is left alone
   const was=(await marked('tpg','book'))[0];if(was)return asFile(was);
@@ -191,14 +213,14 @@ const sent=(method,b)=>({method,headers:{'content-type':'application/json'},body
 const TOOLS={
   'Google Drive search_files':async a=>({files:await search(String(a.query))}),
   'Google Drive get_file_metadata':async a=>asFile(await one(await api(API+'/'+enc(a.fileId)+'?fields='+GINFO))),
-  'Google Drive create_file':create,
+  'Google Drive create_file':create,'Google Drive copy_file':studCopy,'Google Sheets append_values':append,
   'Google Drive update_file':async a=>{if(Object.keys(a).some(k=>k!=='fileId'&&k!=='parentId'))throw oops('not_available','This change is not there in this version.');return{id:a.fileId};},   // the workbook is made in its folder already
   'Google Sheets get_spreadsheet':async a=>{if((a.ranges||a.includeGridData||/data/i.test([].concat(a.fields).join()))&&await kindOf(a.spreadsheetId)==='exam')throw only();const q=new URLSearchParams({fields:[].concat(a.fields).join(',')});for(const r of a.ranges||[])q.append('ranges',r);if(a.includeGridData)q.set('includeGridData','true');
     // Sheets answers for a file in the bin too, so Drive is asked first
     if(!a.ranges&&(await one(await api(API+'/'+enc(a.spreadsheetId)+'?fields=trashed'))).trashed)throw oops('trashed','The workbook is in the bin of Google Drive.');
     return sheet(enc(a.spreadsheetId)+'?'+q);},
   'Google Sheets get_values':async a=>{if(await kindOf(a.spreadsheetId)==='exam'&&!VERS.test(a.range))throw only();return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range));},
-  'Google Sheets update_values':async a=>{await mayWrite(a.spreadsheetId,a.range);return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+'?valueInputOption=USER_ENTERED',sent('PUT',{values:a.values}));},
+  'Google Sheets update_values':async a=>{await mayWrite(a.spreadsheetId,a.range,a.values);return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+'?valueInputOption=USER_ENTERED',sent('PUT',{values:a.values}));},
   'Google Sheets update_spreadsheet':async a=>{await mayBatch(a.spreadsheetId,a.requests);return sheet(enc(a.spreadsheetId)+':batchUpdate',sent('POST',{requests:a.requests}));}};
 async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&TOOLS[server+' '+tool];if(!f)throw oops('not_available',tool+' is not there in this version.');
   try{return await f(a||{});}catch(e){if(e&&e.code&&e instanceof Say)throw e;
