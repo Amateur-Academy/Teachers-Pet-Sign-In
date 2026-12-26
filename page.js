@@ -120,6 +120,50 @@ addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
 
 // ---- The gradebook workbook and the backup files (plan 5.15): the few calls Teacher's Pet makes, by the tool names it knows; everything else is refused.
 // Files are found by our marks, never by name or place: tpg=book (the workbook), tpb=<day> or 'hand' (a backup)
+// ---- Google's own window for choosing a Sheet (plan 5.17). The page may open only what was made here or chosen there.
+// What a chosen Sheet is for is marked on the file (tpk=exam or roster), so that every device knows it: TOOLS below refuses the rest.
+const APP='1093915404015';   // the project's number, not a secret. No key: Google's window is tried without one first
+let gp=null,picking=null;
+function loadPicker(){return gp=gp||new Promise((ok,no)=>{   // at the first tap, not at the start. As with the sign-in, Google allows no fixed copy, so there is no integrity value
+  const bad=()=>{gp=null;no(oops('picker',"Google's window for choosing a file did not load. No internet, or it is blocked here."));},s=document.createElement('script'),t=setTimeout(bad,20000);
+  s.src='https://apis.google.com/js/api.js';s.onerror=bad;s.onload=()=>gapi.load('picker',{callback:()=>{clearTimeout(t);ok();},onerror:bad});document.head.append(s);});}
+async function pick(o){
+  if(!['exam','roster'].includes(o.kind))throw oops('not_available','This choice is not there in this version.');
+  if(!signedIn()){drop();throw oops('sign','Sign in first.');}
+  if(picking)picking(null);
+  let on=true,box=null;const said=new Promise(r=>{picking=v=>{on=false;r(v);};}),mine=picking,back=document.activeElement;
+  $('picksay').textContent=String(o.title||'Choose a Google Sheet').slice(0,120);$('pickbar').hidden=false;
+  try{
+    await Promise.race([loadPicker(),said]);if(!on)return null;
+    const P=google.picker,view=()=>new P.DocsView(P.ViewId.SPREADSHEETS).setMode(P.DocsViewMode.LIST),b=new P.PickerBuilder();
+    if(/^[\w-]{20,}$/.test(o.id||''))b.addView(view().setFileIds(o.id));   // the one used so far is offered first
+    box=b.addView(view()).setOAuthToken(token).setAppId(APP).setOrigin(location.origin).setTitle('Choose a Google Sheet').setSize(Math.min(1051,innerWidth-16),Math.min(650,innerHeight-130))
+      .setCallback(d=>{if(d.action===P.Action.PICKED)mine({ok:(d.docs||[])[0]});else if(d.action===P.Action.CANCEL)mine(null);else if(d.action===P.Action.ERROR)mine({bad:1});}).build();
+    box.setVisible(true);
+    const v=await said;if(!v)return null;if(v.bad||!v.ok||!v.ok.id)throw oops('picker',"Google's window for choosing a file did not work.");
+    let f;try{f=await one(await api(API+'/'+enc(v.ok.id)+'?fields=id,name,mimeType,webViewLink,appProperties'));}catch(e){if(e.status)throw oops('picker','Google did not let this page open that file ('+e.status+').');throw e;}
+    if(f.mimeType!=='application/vnd.google-apps.spreadsheet')throw oops('wrong','That is not a Google Sheet.');
+    if(f.appProperties&&(f.appProperties.tpg||f.appProperties.tpf))throw oops('wrong',"That is Teacher's Pet's own gradebook, not the Sheet that is asked for.");
+    kinds.delete(f.id);
+    try{await api(API+'/'+enc(f.id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties:{tps:SPACE,tpk:o.kind}})});}
+    catch(e){if(e.status!==403)throw e;if(o.kind==='exam')throw oops('wrong','You can only look at that Sheet, not change it.');kinds.set(f.id,'roster');}   // a roster that is only shared for reading works; nothing can be written to it anyway
+    log('Chosen in Google\'s window: a Sheet for '+(o.kind==='exam'?'the exam versions':'the rosters')+'.');
+    return{id:f.id,title:f.name,url:f.webViewLink};
+  }finally{if(picking===mine)picking=null;if(!picking)$('pickbar').hidden=true;if(box)try{box.setVisible(false);box.dispose();}catch{}try{if(back)back.focus();}catch{}}
+}
+$('pickno').onclick=()=>{if(picking)picking(null);};
+// What a file is for. Asked from Drive once per opening of the page; ours without the mark (the gradebook) stay as they were
+const kinds=new Map();
+async function kindOf(id){if(!kinds.has(id)){const p=(await one(await api(API+'/'+enc(id)+'?fields=appProperties'))).appProperties||{};kinds.set(id,p.tpg?'':p.tpk||'');}return kinds.get(id);}
+const VERS=/^'versions'(![A-Z]+\d*(:[A-Z]+\d*)?)?$/i,only=()=>oops('refused','In that Sheet only the tab Versions may be read or changed.');
+async function mayWrite(id,range){const k=await kindOf(id);if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k==='exam'&&!VERS.test(range))throw only();}
+async function mayBatch(id,L){const k=await kindOf(id);if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k!=='exam')return;
+  const have=((await sheet(enc(id)+'?fields=sheets.properties(sheetId,title)')).sheets||[]).map(x=>x.properties),v=have.find(x=>/^versions$/i.test(x.title));let tab=v?v.sheetId||0:null;
+  for(const r of L){const n=Object.keys(r),a=r[n[0]];if(n.length!==1)throw only();
+    if(n[0]==='addSheet'){if(tab!==null||a.properties.title!=='Versions')throw only();tab=a.properties.sheetId;}
+    else if(n[0]==='updateSheetProperties'){if(tab===null||a.properties.sheetId!==tab||!/^gridProperties\.\w+(,gridProperties\.\w+)*$/.test(a.fields))throw only();}
+    else if(n[0]==='repeatCell'){if(tab===null||a.range.sheetId!==tab)throw only();}
+    else throw only();}}
 const SHEETS='https://sheets.googleapis.com/v4/spreadsheets/',GINFO='id,name,parents,webViewLink,trashed,createdTime,modifiedTime,size';
 const oops=(code,m)=>Object.assign(new Say(m),{code});
 const asFile=f=>({id:f.id,title:f.name,parentId:(f.parents||[])[0],viewUrl:f.webViewLink,createdTime:f.createdTime,modifiedTime:f.modifiedTime,fileSize:f.size});
@@ -147,13 +191,13 @@ const TOOLS={
   'Google Drive get_file_metadata':async a=>asFile(await one(await api(API+'/'+enc(a.fileId)+'?fields='+GINFO))),
   'Google Drive create_file':create,
   'Google Drive update_file':async a=>{if(Object.keys(a).some(k=>k!=='fileId'&&k!=='parentId'))throw oops('not_available','This change is not there in this version.');return{id:a.fileId};},   // the workbook is made in its folder already
-  'Google Sheets get_spreadsheet':async a=>{const q=new URLSearchParams({fields:[].concat(a.fields).join(',')});for(const r of a.ranges||[])q.append('ranges',r);if(a.includeGridData)q.set('includeGridData','true');
+  'Google Sheets get_spreadsheet':async a=>{if((a.ranges||a.includeGridData||/data/i.test([].concat(a.fields).join()))&&await kindOf(a.spreadsheetId)==='exam')throw only();const q=new URLSearchParams({fields:[].concat(a.fields).join(',')});for(const r of a.ranges||[])q.append('ranges',r);if(a.includeGridData)q.set('includeGridData','true');
     // Sheets answers for a file in the bin too, so Drive is asked first
     if(!a.ranges&&(await one(await api(API+'/'+enc(a.spreadsheetId)+'?fields=trashed'))).trashed)throw oops('trashed','The workbook is in the bin of Google Drive.');
     return sheet(enc(a.spreadsheetId)+'?'+q);},
-  'Google Sheets get_values':a=>sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)),
-  'Google Sheets update_values':a=>sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+'?valueInputOption=USER_ENTERED',sent('PUT',{values:a.values})),
-  'Google Sheets update_spreadsheet':a=>sheet(enc(a.spreadsheetId)+':batchUpdate',sent('POST',{requests:a.requests}))};
+  'Google Sheets get_values':async a=>{if(await kindOf(a.spreadsheetId)==='exam'&&!VERS.test(a.range))throw only();return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range));},
+  'Google Sheets update_values':async a=>{await mayWrite(a.spreadsheetId,a.range);return sheet(enc(a.spreadsheetId)+'/values/'+enc(a.range)+'?valueInputOption=USER_ENTERED',sent('PUT',{values:a.values}));},
+  'Google Sheets update_spreadsheet':async a=>{await mayBatch(a.spreadsheetId,a.requests);return sheet(enc(a.spreadsheetId)+':batchUpdate',sent('POST',{requests:a.requests}));}};
 async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&TOOLS[server+' '+tool];if(!f)throw oops('not_available',tool+' is not there in this version.');
   try{return await f(a||{});}catch(e){if(e&&e.code&&e instanceof Say)throw e;
     if(e&&e.status===404)throw oops('tool_error','not found (404)');if(e&&e.status)throw oops(e.status>=500?'server_unavailable':'tool_error',e.message);
@@ -161,7 +205,7 @@ async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&
 
 // ---- What the program in the frame may call (tools/one-page/host.js passes it on). No token in it.
 let told=null,frameHas=false;
-window.TP_HOST={...DATA.calls,mcp,good:ms=>signedIn()&&until-Date.now()>ms,real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
+window.TP_HOST={...DATA.calls,mcp,pick:o=>pick(o||{}),good:ms=>signedIn()&&until-Date.now()>ms,real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
   on(f){told=f;frameHas=true;},ready(p){DATA.attach(p);},
   signIn:()=>signIn(),close:()=>close(),signOut:async()=>{if(await close())signOut();},
   // the numbers of a backup file did not agree: this device is emptied and takes what Drive has at the next opening
@@ -234,7 +278,7 @@ async function open(p){
     say('progsay',m);log(m);
   }catch(e){shut();fail(e,'progsay');}finally{opening=false;list();}
 }
-function shut(){told=null;DATA.detach();if(release){release();release=null;}$('frame').onload=null;$('frame').src='about:blank';$('stage').hidden=true;$('home').hidden=false;}
+function shut(){if(picking)picking(null);told=null;DATA.detach();if(release){release();release=null;}$('frame').onload=null;$('frame').src='about:blank';$('stage').hidden=true;$('home').hidden=false;}
 $('close').onclick=shut;
 // Close from Control Room: what is open is stored on this device first, then one try to get it to Drive
 async function close(){
