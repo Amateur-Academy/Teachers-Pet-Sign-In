@@ -114,9 +114,11 @@ const DATA=window.TP_DATA({SPACE,FOLDER,REAL,device,signedIn,until:()=>until,why
   props:(id,appProperties,trashed)=>api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties,...(trashed===undefined?{}:{trashed})})}),
   make:async(name,appProperties,parent)=>(await one(await api(API+'?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,appProperties,mimeType:'application/vnd.google-apps.folder',...(parent?{parents:[parent]}:{})})}))).id,
   trash:async id=>{try{await api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:'{"trashed":true}'});}catch(e){if(e.status!==404)throw e;}},
+  // the page goes away (closed, reloaded): one short request that may still go out
+  bye:(id,appProperties)=>{fetch(API+'/'+enc(id)+'?fields=id',{method:'PATCH',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({appProperties})}).catch(()=>{});},
   changed(s){$('datasay').textContent=s.t+'.'+(s.more?' '+s.more:'')+(s.savedAt?' Last saved to Google Drive at '+clock(s.savedAt)+'.':'');if(told)try{told(s);}catch{}}});
 document.addEventListener('visibilitychange',()=>{paint();if(document.hidden)setTimeout(DATA.again,300);else DATA.again();});
-addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
+addEventListener('pagehide',()=>DATA.useBye());addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
 
 // ---- The gradebook workbook and the backup files (plan 5.15): the few calls Teacher's Pet makes, by the tool names it knows; everything else is refused.
 // Files are found by our marks, never by name or place: tpg=book (the workbook), tpb=<day> or 'hand' (a backup)
@@ -205,7 +207,7 @@ async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&
 
 // ---- What the program in the frame may call (tools/one-page/host.js passes it on). No token in it.
 let told=null,frameHas=false;
-window.TP_HOST={...DATA.calls,mcp,pick:o=>pick(o||{}),good:ms=>signedIn()&&until-Date.now()>ms,real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
+window.TP_HOST={...DATA.calls,mcp,pick:o=>pick(o||{}),good:ms=>signedIn()&&until-Date.now()>ms&&!DATA.isAway(),real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
   on(f){told=f;frameHas=true;},ready(p){DATA.attach(p);},
   signIn:()=>signIn(),close:()=>close(),signOut:async()=>{if(await close())signOut();},
   // the numbers of a backup file did not agree: this device is emptied and takes what Drive has at the next opening
@@ -283,7 +285,7 @@ $('close').onclick=shut;
 // Close from Control Room: what is open is stored on this device first, then one try to get it to Drive
 async function close(){
   const w=$('frame').contentWindow,P=w&&w.tpDrive;
-  try{if(P){await Promise.race([P.leave(),new Promise(r=>setTimeout(r,8000))]);await DATA.quiet();}if(signedIn())await Promise.race([DATA.round().then(()=>DATA.round()),new Promise(r=>setTimeout(r,10000))]);}catch{}
+  try{if(P){await Promise.race([P.leave(),new Promise(r=>setTimeout(r,8000))]);await DATA.quiet();}if(signedIn())await Promise.race([DATA.round().then(()=>DATA.round()),new Promise(r=>setTimeout(r,10000))]);await Promise.race([DATA.useLeave(),pause(4000)]);}catch{}
   shut();DATA.paint();list();return true;
 }
 $('clear').onclick=async()=>{
