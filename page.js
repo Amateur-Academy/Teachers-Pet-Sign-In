@@ -91,7 +91,7 @@ async function api(url,o={},limit=0,own=false){
   if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st,why});}
   return r;
 }
-const META='id,name,headRevisionId,modifiedTime,size,appProperties';
+const META='id,name,headRevisionId,modifiedTime,size,sha256Checksum,appProperties';
 async function find(kind){
   const q=`appProperties has { key='tp' and value='${kind}' } and trashed=false`;
   const r=await(await api(API+'?'+new URLSearchParams({q,orderBy:'createdTime',pageSize:'10',fields:`files(${META})`}))).json();
@@ -142,7 +142,7 @@ const DATA=window.TP_DATA({SPACE,FOLDER,REAL,device,signedIn,until:()=>until,why
   body:(id,rev)=>api(API+'/'+enc(id)+(rev?'/revisions/'+enc(rev):'')+'?alt=media'),
   revisions:async id=>(await one(await api(API+'/'+enc(id)+'/revisions?pageSize=1000&fields=revisions(id)'))).revisions.map(x=>x.id),
   put:(id,meta,blob)=>send(id,meta,blob),big,part:slice,unstick,moved:()=>movedAt,
-  props:(id,appProperties,trashed)=>api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties,...(trashed===undefined?{}:{trashed})})}),
+  props:(id,appProperties,trashed,name)=>api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties,...(name?{name}:{}),...(trashed===undefined?{}:{trashed})})}),
   make:async(name,appProperties,parent)=>(await one(await api(API+'?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,appProperties,mimeType:'application/vnd.google-apps.folder',...(parent?{parents:[parent]}:{})})}))).id,
   trash:async id=>{try{await api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:'{"trashed":true}'});}catch(e){if(e.status!==404)throw e;}},
   // the page goes away (closed, reloaded): one short request that may still go out
