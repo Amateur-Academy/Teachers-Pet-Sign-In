@@ -240,6 +240,17 @@ async function oneMake({text,key,name,why,slot,part,ptr,at}){if(!X.signedIn())th
   for(const p of ptr){const m=/^[\w-]{1,200}$/.test(p.id)?await X.meta(p.id):null;if(!m||m.trashed||!sound(m,p.sha,p.size)||!m.appProperties||m.appProperties[p.song?'tpsong':'tpo']!==p.sha)throw no('gone');}
   if(away)throw no('away');await X.props(r.id,{tpb:'one'},undefined,name);return{id:r.id,size:u.length};}
 async function oneRead({id,size,sha}){const r=/^[\w-]{1,200}$/.test(id)?await X.meta(id):null;if(!r||r.trashed||!r.appProperties||!r.appProperties.tpb)throw no('gone');const u=await bodyOf(id,+r.size);if(sha&&hash(u)!==sha)throw no('bad');return new TextDecoder().decode(u);}
+// The student games that are open (Arena, Student codes; docs/PLAN-student-switches.md): one small file, codes only. The user's own script gives it to the student page.
+// was = the version the change was made from ('' = there was none); another one there now: 'changed', nothing is written. Read back before it counts.
+const GAME=/^[A-Z]\d?-[1-9]\d?-([1-9]\d?|R)$/,games=()=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and appProperties has { key='tpgames' and value='open' } and trashed=false`);
+async function openRead(r){let d=null;try{d=JSON.parse(await(await X.body(r.id)).text());}catch(e){if(e.code||e.status)throw e;}
+  if(!d||d.v!==1||!Array.isArray(d.open)||d.open.some(k=>typeof k!=='string'||!GAME.test(k)))throw no('odd');return{id:r.id,rev:r.headRevisionId,open:d.open};}
+async function openGet(){if(!X.signedIn())throw no('sign');const r=(await games())[0];return r?openRead(r):null;}
+let openQ=Promise.resolve();const openSet=o=>{const r=openQ.then(()=>openPut(o));openQ=r.catch(()=>{});return r;};
+async function openPut({open,was}){if(!X.signedIn())throw no('sign');if(away)throw no('away');if(!Array.isArray(open)||open.length>900||open.some(k=>typeof k!=='string'||!GAME.test(k)))throw no('odd');
+  const L=[...new Set(open)].sort(),r=(await games())[0];if((r?r.headRevisionId:'')!==(was||''))throw no('changed');
+  const p=await X.put(r?r.id:null,r?{}:{name:'Arena open games.json',parents:[await folder('Data')],appProperties:mark({tpgames:'open'})},new Blob([JSON.stringify({v:1,open:L})],{type:'application/json'}));
+  const m=await X.meta(p.id),b=m&&await openRead(m);if(!b||b.open.join()!==L.join())throw no('bad');return b;}
 // The keep rule: open here or not is written on the file; open nowhere and closed for 30 days everywhere: to the bin
 async function pdfSweep(all){const F=all.filter(r=>r.appProperties.tpo),R=await tx(['files'],'readonly',S=>rq(S.get(PDFS)));if(!F.length&&!(R&&Object.keys(R.m).length))return;
   const now=Date.now();if(R){const d='d_'+R.dev,here=new Set(await songIds());
@@ -369,7 +380,7 @@ function state(){const n=dirtyN!==0,aw=awayNow(),s=(k,t,more)=>({k,t,more,savedA
 const paint=()=>{if(since&&prog&&!lateT)lateT=setTimeout(()=>{lateT=0;paint();},15000);X.changed(state());};
 
 return{folder,fileOf,name,state,paint,kick,round,push,dirtyFiles,
-  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,fileHas,fileSend,fileGet,oneList,oneMake,oneRead,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
+  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,fileHas,fileSend,fileGet,oneList,oneMake,oneRead,openGet,openSet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
   attach(p){prog=p;use.gone=false;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;use.n=0;use.on=use.gone=false;use.want='';away=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
