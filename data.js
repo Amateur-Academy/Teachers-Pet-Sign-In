@@ -54,7 +54,7 @@ async function blob(id){const o=await tx(['blobs'],'readonly',B=>rq(B.get(id)));
 
 // ---- Drive
 const mark=o=>({tps:X.SPACE,...o}),known=()=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and trashed=false`);
-let folders={};const OPEN='Open PDFs',UNDER={[OPEN]:'Backups',Students:'Gradebook',StudentCopies:'Students'};   // made later than the five, so inside one of them: those may have been moved
+let folders={};const OPEN='Open PDFs',SONGS='Songs',UNDER={[OPEN]:'Backups',[SONGS]:'Backups',Students:'Gradebook',StudentCopies:'Students'};   // made later than the five, so inside one of them: those may have been moved
 // Found by their marks, never by name or place: the user may rename and move them, also each one by itself (plan 5.2). The real space makes all of them
 // at once, so that none has to be made later at the old place. Its backups folder has a name of its own, apart from the PC's "Backups".
 const FOLD=X.REAL?['Data','Files','Backups','Program','Gradebook']:[],called=n=>X.REAL&&n==='Backups'?'Backups from the page':n;
@@ -212,6 +212,16 @@ async function pdfGet({id,sha,size},len,head,tell){if(!/^[\w-]{1,200}$/.test(id)
       await tx(['blobs'],'readwrite',B=>B.put({id:i,type:'application/pdf',b:q.buffer,up:'here'}));ids.push(i);try{tell(at+n,size);}catch{}}
     if(h.end()!==sha)throw no('bad');}catch(e){await tx(['blobs'],'readwrite',B=>{for(const i of ids)B.delete(i);}).catch(()=>{});throw e;}
   await pdfRec(m=>{m[sha]={id:r.id,size,k:[...(m[sha]?m[sha].k:[]),ids[0]],...(r.trashed?{back:1}:{})};});return ids;}
+// Songs of a backup (docs/PLAN-one-backup.md): each a file of its own, sent once, known by its SHA-256 (mark tpsong). Nothing here ever deletes one: an old backup may point to it.
+const songs=sha=>X.find(`appProperties has { key='tps' and value='${X.SPACE}' } and appProperties has { key='tpsong' and value='${sha}' } and trashed=false`);
+async function fileHas({id,sha,size}){if(!/^[\w-]{1,200}$/.test(id)||!/^[0-9a-f]{64}$/.test(sha))return false;const r=await X.meta(id);return!!r&&!r.trashed&&+r.size===+size&&!!r.appProperties&&r.appProperties.tpsong===sha;}
+async function fileSend({b,name}){if(!X.signedIn())throw no('sign');const u=new Uint8Array(b),h=sha256(),L=4194304;h.add(u);const sha=h.end(),size=u.length;if(!size)throw no('odd');
+  let r=(await songs(sha)).find(x=>+x.size===size);if(!r){r=await X.big({name:String(name||'Song').slice(0,150),parents:[await folder(SONGS)],appProperties:mark({tpsong:sha})},size,L,i=>u.subarray(i*L,Math.min(size,(i+1)*L)),()=>{});
+    if(+r.size!==size||(r.sha256Checksum&&r.sha256Checksum!==sha)){await X.trash(r.id);throw no('bad');}}
+  return{id:r.id,sha,size};}
+async function fileGet({id,sha,size}){if(!/^[\w-]{1,200}$/.test(id)||!/^[0-9a-f]{64}$/.test(sha)||!(size>0&&size<5e8))throw no('odd');
+  let r=await X.meta(id);if(!r||+r.size!==size)r=(await songs(sha)).find(x=>+x.size===size)||null;if(!r)throw no('gone');
+  const u=new Uint8Array(size),h=sha256(),L=4194304;for(let at=0;at<size;at+=L){const p=new Uint8Array(await X.part(r.id,at,Math.min(L,size-at)));h.add(p);u.set(p,at);}if(h.end()!==sha)throw no('bad');return u.buffer;}
 // The keep rule: open here or not is written on the file; open nowhere and closed for 14 days everywhere: to the bin
 async function pdfSweep(all){const F=all.filter(r=>r.appProperties.tpo),R=await tx(['files'],'readonly',S=>rq(S.get(PDFS)));if(!F.length&&!(R&&Object.keys(R.m).length))return;
   const now=Date.now();if(R){const d='d_'+R.dev,here=new Set(await songIds());
@@ -341,7 +351,7 @@ function state(){const n=dirtyN!==0,aw=awayNow(),s=(k,t,more)=>({k,t,more,savedA
 const paint=()=>{if(since&&prog&&!lateT)lateT=setTimeout(()=>{lateT=0;paint();},15000);X.changed(state());};
 
 return{folder,fileOf,name,state,paint,kick,round,push,dirtyFiles,
-  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
+  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,fileHas,fileSend,fileGet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
   attach(p){prog=p;use.gone=false;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;use.n=0;use.on=use.gone=false;use.want='';away=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
