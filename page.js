@@ -57,10 +57,36 @@ $('signout').onclick=signOut;
 const say=(id,m)=>{$(id).textContent=m;};
 function fail(e,id){const m=e instanceof Say?e.message:navigator.onLine===false?'No internet.':'It did not work ('+(e&&e.name||'error')+').';say(id,m);log(m);}
 
+// ---- Every request to Google has a time limit (order 57): one that never gets an answer (the iPad slept, or changed networks in the middle) held up everything after it.
+// The limit counts from the last sign of life: a part sent, a part that came. A big file on slow internet goes on as long as it moves.
+// own: the user's tap does not break it off (a backup, a copy, the Sheets: nothing that is simply tried again)
+const live=new Set(),QUICK=40000,UPLOAD=90000,LONG=150000,TICK=1000;let ticking=0,lastTick=0,movedAt=0;
+function tick(){const now=Date.now(),slept=now-lastTick>5000;lastTick=now;
+  for(const r of live){if(slept&&!r.grace){r.grace=true;r.last=Math.max(r.last,now-r.limit+5000);}   // after a sleep an answer that is already here gets a moment to be read
+    if(now-r.last>=r.limit)r.stop();}
+  if(!live.size){clearInterval(ticking);ticking=0;}}
+const alive=r=>{r.last=movedAt=Date.now();r.grace=false;};
+// Breaks off what has shown no sign of life for ms; says how many that were
+function unstick(ms){let n=0;for(const r of live)if(!r.own&&Date.now()-r.last>=ms){r.stop();n++;}return n;}
+async function net(url,o,limit,own){
+  const r={limit:limit*(window.__fast||1),own:!!own,last:Date.now(),grace:false,stop:()=>{}},late=()=>Object.assign(new Error('no answer'),{name:'NoAnswer'});let over=false;
+  live.add(r);if(!ticking){lastTick=Date.now();ticking=setInterval(tick,TICK);}
+  try{
+    // Only this kind of request tells how much of it has gone out
+    if(o.method==='PUT'&&o.body)return await new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT',url);x.responseType='arraybuffer';for(const k in o.headers||{})x.setRequestHeader(k,o.headers[k]);
+      r.stop=()=>{over=true;x.abort();no(late());};x.upload.onprogress=()=>alive(r);x.onprogress=()=>alive(r);x.onerror=x.onabort=()=>no(over?late():new TypeError('network'));
+      x.onload=()=>{alive(r);const h=new Headers();for(const l of x.getAllResponseHeaders().split('\r\n')){const i=l.indexOf(':');if(i>0)try{h.append(l.slice(0,i),l.slice(i+1).trim());}catch{}}
+        ok(new Response([204,205,304].includes(x.status)?null:x.response,{status:x.status,headers:h}));};x.send(o.body);});
+    const c=new AbortController();r.stop=()=>{over=true;c.abort();};
+    const a=await fetch(url,{...o,signal:c.signal}),L=[];alive(r);
+    if(a.body)for(const d=a.body.getReader();;){const p=await d.read();if(p.done)break;L.push(p.value);alive(r);}   // the time limit also holds for an answer that stops in the middle
+    return new Response([204,205,304].includes(a.status)?null:new Blob(L),{status:a.status,headers:a.headers});
+  }catch(e){throw over?late():e;}finally{live.delete(r);}}
+
 // ---- Drive
-async function api(url,o={}){
+async function api(url,o={},limit=0,own=false){
   if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}
-  const r=await fetch(url,{...o,headers:{...(o.headers||{}),authorization:'Bearer '+token}});
+  const r=await net(url,{...o,headers:{...(o.headers||{}),authorization:'Bearer '+token}},limit||(o.method==='PUT'?UPLOAD:QUICK),own);
   if(r.status===401){drop();throw Object.assign(new Say('Google wants you to sign in again.'),{code:'sign'});}
   if(!r.ok){let why='';const st=r.status;try{why=(await r.json()).error.errors[0].reason;}catch{}throw Object.assign(new Say('Google Drive said no ('+r.status+(/^\w{1,40}$/.test(why)?', '+why:'')+').'),{status:st,why});}
   return r;
@@ -79,15 +105,20 @@ async function folder(){
   return folderId=r.id;
 }
 // Any size, new file or new contents of an old one. Returns Drive's word on what it stored.
-async function send(id,meta,blob){
-  const s=await api((id?UP+'/'+encodeURIComponent(id):UP)+'?uploadType=resumable&fields='+META,{method:id?'PATCH':'POST',headers:{'content-type':'application/json','x-upload-content-type':blob.type},body:JSON.stringify(meta)});
+async function send(id,meta,blob,own){
+  const s=await api((id?UP+'/'+encodeURIComponent(id):UP)+'?uploadType=resumable&fields='+META,{method:id?'PATCH':'POST',headers:{'content-type':'application/json','x-upload-content-type':blob.type},body:JSON.stringify(meta)},0,own);
   const to=s.headers.get('location')||'';if(!to.startsWith(UP))throw new Say('Drive did not say where to send the file.');
-  return await(await api(to,{method:'PUT',headers:{'content-type':blob.type},body:blob})).json();
+  try{return await(await api(to,{method:'PUT',headers:{'content-type':blob.type},body:blob},0,own)).json();}
+  catch(e){if(e.code||e.status)throw e;   // no answer: did it arrive? Asked at the same place, so nothing is sent twice; if not, that place is closed, so that nothing can arrive later
+    let r=null;try{r=await net(to,{method:'PUT',headers:{authorization:'Bearer '+token,'content-range':'bytes */'+blob.size}},QUICK/4,own);}catch{throw e;}
+    // Yes: a new file is done. For a data file the next round looks at what is in it (its mark, data.js): Drive may name a version another device saved since
+    if(r.ok){if(!id&&!(meta.appProperties&&meta.appProperties.tpf))return await r.json();throw e;}
+    net(to,{method:'DELETE',headers:{authorization:'Bearer '+token}},QUICK/4,own).catch(()=>{});throw e;}
 }
 // A big file in parts of one size: a cut asks Drive how much it has and goes on there. get(i) gives part i; the file is there only when all of it has come.
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function big(meta,size,len,get,tell){let to='',at=0,bad=0;const F='?uploadType=resumable&fields=id,name,size,sha256Checksum,appProperties',quota=w=>/quota/i.test(w||'')&&!/rate|user/i.test(w);
-  const ask=(body,range)=>{if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}return fetch(to,{method:'PUT',headers:{authorization:'Bearer '+token,'content-range':'bytes '+range+'/'+size},...(body?{body}:{})});};
+  const ask=(body,range)=>{if(!signedIn()){drop();throw Object.assign(new Say('Sign in first.'),{code:'sign'});}return net(to,{method:'PUT',headers:{authorization:'Bearer '+token,'content-range':'bytes '+range+'/'+size},...(body?{body}:{})},body?UPLOAD:QUICK);};
   // Drive's answer: the finished file, or how far it is. Google may not let a page read how far (range): then a sent part counts as come, and after a cut it starts again
   const word=async(r,sent)=>{if(r.ok)return await r.json();const g=/-(\d+)$/.exec(r.headers.get('range')||'');
     if(r.status===308){if(g)at=+g[1]+1;else if(sent)at+=sent;else to='';return null;}
@@ -110,15 +141,15 @@ const DATA=window.TP_DATA({SPACE,FOLDER,REAL,device,signedIn,until:()=>until,why
   async meta(id){try{return await one(await api(API+'/'+enc(id)+'?fields=trashed,'+META));}catch(e){if(e.status===404)return null;throw e;}},
   body:(id,rev)=>api(API+'/'+enc(id)+(rev?'/revisions/'+enc(rev):'')+'?alt=media'),
   revisions:async id=>(await one(await api(API+'/'+enc(id)+'/revisions?pageSize=1000&fields=revisions(id)'))).revisions.map(x=>x.id),
-  put:send,big,part:slice,
+  put:(id,meta,blob)=>send(id,meta,blob),big,part:slice,unstick,moved:()=>movedAt,
   props:(id,appProperties,trashed)=>api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({appProperties,...(trashed===undefined?{}:{trashed})})}),
   make:async(name,appProperties,parent)=>(await one(await api(API+'?fields=id',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,appProperties,mimeType:'application/vnd.google-apps.folder',...(parent?{parents:[parent]}:{})})}))).id,
   trash:async id=>{try{await api(API+'/'+enc(id)+'?fields=id',{method:'PATCH',headers:{'content-type':'application/json'},body:'{"trashed":true}'});}catch(e){if(e.status!==404)throw e;}},
   // the page goes away (closed, reloaded): one short request that may still go out
   bye:(id,appProperties)=>{fetch(API+'/'+enc(id)+'?fields=id',{method:'PATCH',keepalive:true,headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify({appProperties})}).catch(()=>{});},
   changed(s){$('datasay').textContent=s.t+'.'+(s.more?' '+s.more:'')+(s.savedAt?' Last saved to Google Drive at '+clock(s.savedAt)+'.':'');if(told)try{told(s);}catch{}}});
-document.addEventListener('visibilitychange',()=>{paint();if(document.hidden)setTimeout(DATA.again,300);else DATA.again();});
-addEventListener('pagehide',()=>DATA.useBye());addEventListener('online',DATA.again);addEventListener('offline',DATA.paint);
+document.addEventListener('visibilitychange',()=>{paint();if(document.hidden)setTimeout(DATA.again,300);else{DATA.again();setTimeout(()=>unstick(15000),4000);}});
+addEventListener('pagehide',()=>DATA.useBye());addEventListener('online',()=>{DATA.again();setTimeout(()=>unstick(5000),1000);});addEventListener('offline',DATA.paint);
 
 // ---- The gradebook workbook and the backup files (plan 5.15): the few calls Teacher's Pet makes, by the tool names it knows; everything else is refused.
 // Files are found by our marks, never by name or place: tpg=book (the workbook), tpb=<day> or 'hand' (a backup)
@@ -171,9 +202,9 @@ async function append(a){if(!STABS.some(t=>a.range==="'"+t+"'!A1")||!Array.isArr
 // A copy of the day (or one by hand, with a time), as a Sheet and as an .xlsx file that Google Drive brings to the PC. What is there of today's is kept; what is missing is made
 async function studCopy(a){const m=/^Teacher's Pet Students (\d{4}-\d\d-\d\d)( \d{4} [a-z ]{1,30})?$/.exec(a.title||'');if(!m||await kindOf(a.fileId)!=='students')throw noStud();mine();
   const day=m[2]?'hand':m[1],was=m[2]?[]:await marked('tpy',day),x=f=>/\.xlsx$/.test(f.name),meta=n=>({name:n,appProperties:{tps:SPACE,tpk:'studentcopy',tpy:day}}),parents=[await DATA.folder('StudentCopies')];
-  const c=was.find(f=>!x(f))||await one(await api(API+'/'+enc(a.fileId)+'/copy?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...meta(a.title),parents})}));kinds.set(c.id,'studentcopy');
-  if(!was.some(x)){const b=await(await api(API+'/'+enc(c.id)+'/export?mimeType='+enc(XLSX))).blob();if(!b.size)throw oops('server_unavailable','The copy came back empty.');
-    const f=await send(null,{...meta(a.title+'.xlsx'),parents},new Blob([b],{type:XLSX}));if(+f.size!==b.size)throw oops('server_unavailable','The copy did not arrive complete.');}
+  const c=was.find(f=>!x(f))||await one(await api(API+'/'+enc(a.fileId)+'/copy?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...meta(a.title),parents})},LONG,true));kinds.set(c.id,'studentcopy');
+  if(!was.some(x)){const b=await(await api(API+'/'+enc(c.id)+'/export?mimeType='+enc(XLSX),{},LONG,true)).blob();if(!b.size)throw oops('server_unavailable','The copy came back empty.');
+    const f=await send(null,{...meta(a.title+'.xlsx'),parents},new Blob([b],{type:XLSX}),true);if(+f.size!==b.size)throw oops('server_unavailable','The copy did not arrive complete.');}
   return asFile(c);}
 const VERS=/^'versions'(![A-Z]+\d*(:[A-Z]+\d*)?)?$/i,only=()=>oops('refused','In that Sheet only the tab Versions may be read or changed.');
 async function mayWrite(id,range,values){const k=await kindOf(id);if(k==='students')return studRow(range,values);if(k==='studentcopy')throw noStud();if(k==='roster')throw oops('refused','The roster workbook is only read, never changed.');if(k==='exam'&&!VERS.test(range))throw only();}
@@ -197,7 +228,7 @@ async function search(q){let m;
   if(/^title = 'Teacher\\'s Pet Students' and mimeType = 'application\/vnd\.google-apps\.spreadsheet'/.test(q))return(await marked('tpk','students')).map(asFile);
   throw oops('not_available','This search is not there in this version.');}
 async function create(a){const b=BACKUP.exec(a.title||'');
-  if(b&&a.contentMimeType==='application/json')return asFile(await send(null,{name:a.title,parents:[await DATA.folder('Backups')],appProperties:{tps:SPACE,tpb:b[2]?'hand':b[1]}},new Blob([a.textContent],{type:'application/json'})));
+  if(b&&a.contentMimeType==='application/json')return asFile(await send(null,{name:a.title,parents:[await DATA.folder('Backups')],appProperties:{tps:SPACE,tpb:b[2]?'hand':b[1]}},new Blob([a.textContent],{type:'application/json'}),true));
   if(a.title===STUD&&a.contentMimeType==='application/vnd.google-apps.spreadsheet'){mine();const w=(await marked('tpk','students'))[0];if(w)return asFile(w);
     const f=await one(await api(API+'?fields='+GINFO,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:STUD,mimeType:a.contentMimeType,parents:[await DATA.folder('Students')],appProperties:{tps:SPACE,tpk:'students'}})}));
     return asFile((await marked('tpk','students'))[0]||f);}
@@ -208,7 +239,7 @@ async function create(a){const b=BACKUP.exec(a.title||'');
   return asFile((await marked('tpg','book'))[0]||f);}
 // One request to Sheets at a time (Google counts them per minute); told to slow down, it waits longer each time
 let row=Promise.resolve();
-const sheet=(path,o)=>{const go=async()=>{for(let w=2000;;w*=2)try{return await one(await api(SHEETS+path,o));}catch(e){if(e.status!==429)throw e;if(w>32000)throw oops('rate_limited','Too many requests.');await new Promise(r=>setTimeout(r,w));}},r=row.then(go);row=r.catch(()=>{});return r;};
+const sheet=(path,o)=>{const go=async()=>{for(let w=2000;;w*=2)try{return await one(await api(SHEETS+path,o,LONG,true));}catch(e){if(e.status!==429)throw e;if(w>32000)throw oops('rate_limited','Too many requests.');await new Promise(r=>setTimeout(r,w));}},r=row.then(go);row=r.catch(()=>{});return r;};
 const sent=(method,b)=>({method,headers:{'content-type':'application/json'},body:JSON.stringify(b)});
 const TOOLS={
   'Google Drive search_files':async a=>({files:await search(String(a.query))}),
@@ -229,7 +260,7 @@ async function mcp(server,tool,a){const f=Object.hasOwn(TOOLS,server+' '+tool)&&
 
 // ---- What the program in the frame may call (tools/one-page/host.js passes it on). No token in it.
 let told=null,frameHas=false;
-window.TP_HOST={...DATA.calls,mcp,pick:o=>pick(o||{}),good:ms=>signedIn()&&until-Date.now()>ms&&!DATA.isAway(),real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),
+window.TP_HOST={...DATA.calls,mcp,pick:o=>pick(o||{}),good:ms=>signedIn()&&until-Date.now()>ms&&!DATA.isAway(),real:REAL,state:DATA.state,ask:DATA.ask,answer:DATA.answer,now:()=>DATA.round(),save:()=>DATA.push(),
   on(f){told=f;frameHas=true;},ready(p){DATA.attach(p);},
   signIn:()=>signIn(),close:()=>close(),signOut:async()=>{if(await close())signOut();},
   // the numbers of a backup file did not agree: this device is emptied and takes what Drive has at the next opening

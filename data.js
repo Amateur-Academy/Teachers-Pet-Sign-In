@@ -41,7 +41,7 @@ const write=(p,j)=>{writes++;const f=fileOf(p);return track(async()=>{
     const was=o?(o.d?o.was:o.j):null;
     if(was===j){if(j==null)D.delete(p);else D.put({p,f,j,d:0});return true;}
     D.put({p,f,j,d:1,was});return true;});
-  if(ch){dirtyN=-1;paint();kick(1500);}});};
+  if(ch){dirtyN=-1;since=since||Date.now();paint();kick(1500);}});};
 const get=async p=>{const o=await tx(['docs'],'readonly',D=>rq(D.get(p)));if(o)return o.j;
   if(/\/snaps\/parts\//.test(p)){await pullSnap(fileOf(p));const q=await tx(['docs'],'readonly',D=>rq(D.get(p)));return q?q.j:null;}return null;};
 const list=async p=>(await tx(['docs'],'readonly',D=>rq(D.getAll(IDBKeyRange.bound(p+'/',p+'/\uffff'))))).filter(o=>o.j!=null&&!o.p.slice(p.length+1).includes('/')).map(o=>[o.p.slice(p.length+1),o.j]);
@@ -119,11 +119,12 @@ async function save(f,r,L,D){
   if(r){const m=await X.meta(r.id);if(!m||m.trashed||m.headRevisionId!==L.base){again=true;return;}}   // asked again right before saving
   const snap=f.startsWith('snap-');if(snap&&[...D.values()].every(o=>o.j==null)){if(r)await X.trash(r.id);await forget(f);return;}
   const n=uid(),body={},sent=new Map();for(const[p,o]of D){if(o.j!=null)body[p]=JSON.parse(o.j);sent.set(p,o.j);}
-  await tx(['files'],'readwrite',F=>F.put({...L,f,sent:n}));   // if the answer gets lost, the next look finds this mark in the file
+  const old=[...(L.sent?[L.sent]:[]),...(L.old||[])].slice(0,4);   // earlier saves without an answer: should one arrive after a newer one, it is known as ours and written over
+  await tx(['files'],'readwrite',F=>F.put({...L,f,sent:n,old}));   // if the answer gets lost, the next look finds this mark in the file
   const line=snap?D.get('data/users/me/snaps/list/'+f.slice(5)):null;
   const meta=r?{appProperties:mark({tpf:f,tpv:String(SCHEMA)})}:{name:f+'.json',parents:[await folder(snap?'Backups':'Data')],appProperties:mark({tpf:f,tpv:String(SCHEMA)}),...(line?{description:line.j}:{})};
   const a=await X.put(r&&r.id,meta,new Blob([JSON.stringify({schema:SCHEMA,kind:f,at:Date.now(),by:X.device,n,body})],{type:'application/json'}));
-  await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:a.id,base:a.headRevisionId});
+  await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:a.id,base:a.headRevisionId,...(old.length?{old}:{})});
     for(const[p,j]of sent){const o=await rq(N.get(p));if(!o)continue;if(o.j===j){if(j==null)N.delete(p);else N.put({p,f,j,d:0});}else N.put({...o,d:1,was:j});}});
   savedAt=Date.now();if(r)await raced(f,a,r.headRevisionId);
 }
@@ -134,8 +135,10 @@ async function raced(f,a,base){let v=[];try{v=await X.revisions(a.id);}catch{ret
 
 async function merge(f,r0,L){
   const{r,d}=await read(r0),T=notes(f,d);let kept='';
-  if(L.sent&&d.n===L.sent){   // our own save, whose answer got lost
-    await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});for(const o of await rq(N.index('f').getAll(f))){const t=T[o.p]??null;if(o.j===t){if(t==null)N.delete(o.p);else N.put({p:o.p,f,j:t,d:0});}else N.put({p:o.p,f,j:o.j,d:1,was:t});}});
+  if(d.n&&(d.n===L.sent||(L.old||[]).includes(d.n))){   // our own save, whose answer got lost
+    await tx(['files','docs'],'readwrite',async(F,N)=>{F.put({f,id:r.id,base:r.headRevisionId});const O=await rq(N.index('f').getAll(f)),H=new Set(O.map(o=>o.p));
+      for(const p in T)if(!H.has(p))N.put({p,f,j:null,d:1,was:T[p]});   // taken away here since
+      for(const o of O){const t=T[o.p]??null;if(o.j===t){if(t==null)N.delete(o.p);else N.put({p:o.p,f,j:t,d:0});}else N.put({p:o.p,f,j:o.j,d:1,was:t});}});
     savedAt=Date.now();again=true;return;}
   for(let i=0;i<6;i++){
     if(prog){await prog.settle();await quiet();}
@@ -245,6 +248,7 @@ let sending=false;
 async function done(v){await write('data/users/me/home',JSON.stringify(v));await tx(['files'],'readwrite',F=>F.delete(HOLD));held=null;paint();}
 
 // ---- Rounds, one at a time
+let since=0,began=0,lateT=0;   // since when something waits that is not in Drive
 let busy=null,again=false,later=false,tm=0,laters=0,tries=0,err='',savedAt=0,checked=0,dirtyN=-1;
 function kick(ms){clearTimeout(tm);tm=setTimeout(()=>{tm=0;round().catch(()=>{});},ms);}
 // A device that lies open and untouched: every 30 seconds one look at the list of files, and a round only when Drive has something this device has not seen.
@@ -261,15 +265,22 @@ async function look(){if(looking||busy||tm||holding()||document.hidden||navigato
 const ready=()=>!!prog&&prog.ready();
 async function dirtyFiles(){const s=new Set();for(const o of await tx(['docs'],'readonly',D=>rq(D.getAll())))if(o.d&&!(fileOf(o.p)==='state'&&o.was!=null&&prog&&same(o.p,o.was,o.j)))s.add(o.f);return s;}
 function round(first){if(busy)return busy.then(()=>{if(dirtyN||more)kick(300);});clearTimeout(tm);tm=0;if(!X.signedIn()||(!first&&!ready()))return Promise.resolve();
-  busy=(async()=>{const stops=[];try{await getHold();paint();if(holding())return;
+  busy=(async()=>{const stops=[],t0=began=Date.now();let done=false;try{await getHold();paint();if(holding())return;
       for(let i=0;i<5;i++){again=later=more=false;stops.length=0;await songsUp();
         const all=await known(),R=new Map();if(!i)seat(all);for(const r of all){const f=r.appProperties.tpf;if(f&&!R.has(f))R.set(f,r);}   // oldest first: a second file of the same name is never used
         const L=(await tx(['files'],'readonly',F=>rq(F.getAll()))).map(x=>x.f),K=[...new Set([...R.keys(),...L,...await dirtyFiles()])].filter(f=>/^[\w-]+$/.test(f)).sort((a,b)=>(b.startsWith('snap-')-a.startsWith('snap-'))||(a<b?-1:1));
         for(const f of K){if(!X.signedIn())throw new Error('signin');try{await one(f,R.get(f));}catch(e){if(e instanceof Stop){if(e.message==='gone')waits.set(f,{kind:'gone'});else stops.push([f,e.message]);}else throw e;}}
         await songsDown(all);if(Date.now()-swept>216e5){swept=Date.now();await pdfSweep(all).catch(()=>{});}if(!again)break;}
-      tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick([1500,3000,6000,10000][Math.min(laters++,3)]);else{laters=0;if(again)kick(3000);}}
+      done=!later&&!stops.length&&!waits.size;tries=0;err=stops.some(s=>s[1]==='newer')?'newer':stops.length?'odd':'';checked=Date.now();if(later)kick([1500,3000,6000,10000][Math.min(laters++,3)]);else{laters=0;if(again)kick(3000);}}
     catch(e){if(X.signedIn()){folders={};err=e&&e.name==='QuotaExceededError'?'full':'fail';kick([5,15,60][Math.min(tries++,2)]*1000);}}
-    finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;paint();}})();return busy;}
+    finally{busy=null;dirtyN=(await dirtyFiles().catch(()=>({size:-1}))).size;since=!dirtyN?0:done?Math.max(since,t0):since||Date.now();paint();}})();return busy;}
+// The user's tap on the button: save now. A round that hangs is broken off first (no sign of life for STUCK), one that moves is left alone. Never two at once
+const STUCK=8000,soon=ms=>new Promise(r=>setTimeout(r,ms));
+let pushing=null,taps=0;
+function push(){taps++;if(pushing)return pushing;
+  pushing=(async()=>{try{while(taps){taps=0;tries=0;const b=busy;while(b&&busy===b){X.unstick(STUCK);await Promise.race([b,soon(500)]);}
+      let over=false;const r=round().then(()=>{over=true;});while(!over&&!taps)await Promise.race([r,soon(500)]);}}
+    finally{pushing=null;paint();}})();paint();return pushing;}
 
 // ---- One device at a time (plan 5.12). Each device has a small file of its own in Data (mark tpu): its name, a claim number, open or closed; Drive's time of that
 // file says when the device was last used. The highest claim is the device in use. Only this device writes its own file, so no two overwrite each other, and no
@@ -319,21 +330,24 @@ function state(){const n=dirtyN!==0,aw=awayNow(),s=(k,t,more)=>({k,t,more,savedA
   if(err==='newer')return s('bad','Close and reopen','Drive has data of a newer Teacher\'s Pet. Nothing is read or saved until this one is closed and opened again.');
   if(!X.signedIn())return s('sign','Sign in to save',X.why());
   if(navigator.onLine===false)return s(n?'wait':'ok',n?'Not saved yet':'Saved','No internet. Your work is on this device and goes to Google Drive by itself later.');
+  if(pushing)return s('wait','Saving…'+(left&&' '+left),'');
+  const late=n&&since&&err!=='odd'&&err!=='newer'&&err!=='full'&&!(left&&Date.now()-X.moved()<20000)&&!(busy&&!err&&Date.now()-began<10000)?Math.floor((Date.now()-since)/60000):0;   // songs that are moving are no fault, nor a round that has only just begun (back from sleep, or signed in again)
+  if(late>=2)return s('bad','Not saved for '+(late<120?late+' min':Math.floor(late/60)+' hours')+'. Try again','Your work is on this device. '+(later?'Google Drive has something newer; it goes on when no window is open and nothing is being typed.':'Google Drive does not answer.')+' Tap to try again now.');
   if(err)return s('bad','Not saved',err==='odd'?'A file in Google Drive can\'t be read. Nothing is saved over it.':err==='full'?'This device has no room left.':'Google Drive does not answer. Your work is on this device; it tries again by itself.');
   if(aw)return s('away','In use on '+aw.who,'This device is for looking only.'+(n?' Its last changes still go to Google Drive.':''));
   if(busy&&!checked)return s('wait','Checking…','');
   if(held&&!n)return s('hold','Check Drive','The data from the backup file is in Google Drive, but not all of it was compared yet.');
   return n?s('wait','Not saved yet','It goes to Google Drive in a moment.'+(left&&' Sound files: part '+left+'.')):s('ok','Saved',savedAt?'':'Nothing new to save.');}
-const paint=()=>X.changed(state());
+const paint=()=>{if(since&&prog&&!lateT)lateT=setTimeout(()=>{lateT=0;paint();},15000);X.changed(state());};
 
-return{folder,fileOf,name,state,paint,kick,round,dirtyFiles,
+return{folder,fileOf,name,state,paint,kick,round,push,dirtyFiles,
   calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
   attach(p){prog=p;use.gone=false;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;use.n=0;use.on=use.gone=false;use.want='';away=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
   ask:()=>{const x=[...waits][0];return x?{f:x[0],name:name(x[0]),...x[1]}:null;},
-  answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);paint();kick(0);},
+  answer(f,use){const w=waits.get(f);if(!w)return;answers.set(f,use==='again'?'again':{rev:w.rev,use});waits.delete(f);since=Date.now();paint();kick(0);},
   empty:async()=>!(await tx(['docs'],'readonly',D=>rq(D.count()))),
-  async clear(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}
-    held=null;folders={};useNew();waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=swept=0;err=seen='';}};
+  async clear(){prog=null;clearTimeout(tm);tm=0;clearInterval(every);X.unstick(0);if(busy)await busy;if(dbp){(await dbp).close();dbp=null;}
+    held=null;folders={};useNew();waits.clear();answers.clear();dirtyN=-1;savedAt=checked=tries=laters=swept=since=0;err=seen='';}};
 };
