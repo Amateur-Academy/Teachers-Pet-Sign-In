@@ -183,7 +183,7 @@ async function songsDown(all){const D=await docsOf('sounds');if([...D.values()].
 
 // ---- Open PDFs as files of their own (docs/PLAN-backup-big-pdfs.md in the program's repository). Known by their SHA-256 (mark tpo), so the same bytes go up once.
 // Read, sent and fetched in the parts they are stored in, never all at once. '~pdf' in the database: this device's name for the marks, and which file is which PDF here.
-const PDFS='~pdf',KEEPDAYS=14,no=c=>Object.assign(new Error(c),{code:c});let swept=0;
+const PDFS='~pdf',KEEPDAYS=30,no=c=>Object.assign(new Error(c),{code:c});let swept=0;
 const pdfRec=fn=>tx(['files'],'readwrite',async F=>{const o=await rq(F.get(PDFS))||{f:PDFS,dev:uid(),m:{}};if(fn)fn(o.m);F.put(o);return o;});
 const K256=(()=>{const k=[],p=[];for(let n=2;k.length<64;n++)if(p.every(q=>n%q)){p.push(n);const f=Math.cbrt(n);k.push((f-Math.floor(f))*4294967296|0);}return k;})();
 function sha256(){const h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19].map(x=>x|0),w=new Int32Array(64),rest=new Uint8Array(64);let r=0,n=0;
@@ -222,7 +222,23 @@ async function fileSend({b,name}){if(!X.signedIn())throw no('sign');const u=new 
 async function fileGet({id,sha,size}){if(!/^[\w-]{1,200}$/.test(id)||!/^[0-9a-f]{64}$/.test(sha)||!(size>0&&size<5e8))throw no('odd');
   let r=await X.meta(id);if(!r||+r.size!==size)r=(await songs(sha)).find(x=>+x.size===size)||null;if(!r)throw no('gone');
   const u=new Uint8Array(size),h=sha256(),L=4194304;for(let at=0;at<size;at+=L){const p=new Uint8Array(await X.part(r.id,at,Math.min(L,size-at)));h.add(p);u.set(p,at);}if(h.end()!==sha)throw no('bad');return u.buffer;}
-// The keep rule: open here or not is written on the file; open nowhere and closed for 14 days everywhere: to the bin
+// The one backup, part 2. Marks: tpb = 'new' while it is being made, 'one' when it was read back and every file it points to is there; only then it is in the list.
+// tpt = when, tpw = why, tpi = after which class, tph = SHA-256 of what is in it (nothing changed: no new one), tpx = SHA-256 of the file, tpm = something is missing. Never deleted here.
+const backs=async()=>(await known()).filter(r=>r.appProperties&&r.appProperties.tpb&&r.appProperties.tpb!=='new'),hash=u=>{const h=sha256();h.add(u);return h.end();};
+async function oneList(){return(await backs()).map(r=>{const p=r.appProperties;return{id:r.id,name:r.name,size:+r.size||0,t:+p.tpt||Date.parse(r.modifiedTime)||0,why:p.tpw||'',slot:p.tpi||'',sha:p.tpx||'',one:p.tpb==='one',day:p.tpb!=='one'&&p.tpb!=='hand',part:!!p.tpm};}).sort((a,b)=>b.t-a.t);}
+async function bodyOf(id,size){const u=new Uint8Array(size),L=4194304;for(let at=0;at<size;at+=L)u.set(new Uint8Array(await X.part(id,at,Math.min(L,size-at))),at);return u;}
+async function oneMake({text,key,name,why,slot,part,ptr,at}){if(!X.signedIn())throw no('sign');if(away)throw no('away');
+  if(!/^Teachers-Pet-backup-\d{4}-\d\d-\d\d-\d{6}-page\.json$/.test(name)||!Array.isArray(ptr))throw no('odd');
+  const E=new TextEncoder(),u=E.encode(text),tph=hash(E.encode(key)),tpx=hash(u);
+  if(slot){const L=(await backs()).filter(r=>r.appProperties.tpb==='one');if(L.some(r=>r.appProperties.tpi===slot))return{same:'slot'};
+    const n=L.sort((a,b)=>(+b.appProperties.tpt||0)-(+a.appProperties.tpt||0))[0];if(n&&n.appProperties.tph===tph&&!n.appProperties.tpm)return{same:'data'};}
+  let w=String(why||'');while(E.encode(w).length>100)w=w.slice(0,-1);
+  const r=await X.put(null,{name,parents:[await folder('Backups')],appProperties:mark({tpb:'new',tpt:String(at),tpw:w,tph,tpx,...(slot?{tpi:slot}:{}),...(part?{tpm:'1'}:{})})},new Blob([u],{type:'application/json'}));
+  if(!r||!r.id||+r.size!==u.length||hash(await bodyOf(r.id,u.length))!==tpx)throw no('bad');
+  for(const p of ptr){const m=/^[\w-]{1,200}$/.test(p.id)?await X.meta(p.id):null;if(!m||m.trashed||+m.size!==+p.size||!m.appProperties||m.appProperties[p.song?'tpsong':'tpo']!==p.sha)throw no('gone');}
+  if(away)throw no('away');await X.props(r.id,{tpb:'one'});return{id:r.id,size:u.length};}
+async function oneRead({id,size,sha}){const r=/^[\w-]{1,200}$/.test(id)?await X.meta(id):null;if(!r||r.trashed||!r.appProperties||!r.appProperties.tpb)throw no('gone');const u=await bodyOf(id,+r.size);if(sha&&hash(u)!==sha)throw no('bad');return new TextDecoder().decode(u);}
+// The keep rule: open here or not is written on the file; open nowhere and closed for 30 days everywhere: to the bin
 async function pdfSweep(all){const F=all.filter(r=>r.appProperties.tpo),R=await tx(['files'],'readonly',S=>rq(S.get(PDFS)));if(!F.length&&!(R&&Object.keys(R.m).length))return;
   const now=Date.now();if(R){const d='d_'+R.dev,here=new Set(await songIds());
     for(const[s,e]of Object.entries(R.m)){const open=e.k.some(k=>here.has(k)),r=F.find(x=>x.id===e.id);
@@ -351,7 +367,7 @@ function state(){const n=dirtyN!==0,aw=awayNow(),s=(k,t,more)=>({k,t,more,savedA
 const paint=()=>{if(since&&prog&&!lateT)lateT=setTimeout(()=>{lateT=0;paint();},15000);X.changed(state());};
 
 return{folder,fileOf,name,state,paint,kick,round,push,dirtyFiles,
-  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,fileHas,fileSend,fileGet,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
+  calls:{load:getHold,hold,toDrive,done,held:()=>held,got:(v,k='got')=>putHold({...held,[k]:v}),get,list,set:write,del:p=>write(p,null),up,drop,blob,pdfHas,pdfSend,pdfGet,fileHas,fileSend,fileGet,oneList,oneMake,oneRead,useHere},pdfLeave,useLeave,useBye,isAway:()=>!!away,
   attach(p){prog=p;use.gone=false;getHold().then(paint,()=>{});dirtyN=-1;seen='';kick(0);clearInterval(every);every=setInterval(look,30000);},detach(){prog=null;use.n=0;use.on=use.gone=false;use.want='';away=null;clearTimeout(tm);tm=0;clearInterval(every);},
   quiet,again:()=>{if(ready())kick(0);},
   // the first question that waits, and its answer: 'drive' | 'mine' | 'again' (put a missing file back)
