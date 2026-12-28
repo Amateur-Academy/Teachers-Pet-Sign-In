@@ -1,6 +1,6 @@
 // Serves two things: this small page when there is no internet, and the program files that page.js unpacked on this device after checking them.
 'use strict';
-const SHELL='tp-shell-2',ROOT=new URL('./',self.location.href).href,FILES=['./','index.html','page.css','data.js','page.js','program.js'];
+const SHELL='tp-shell-3',ROOT=new URL('./',self.location.href).href,FILES=['./','index.html','page.css','data.js','page.js','program.js','apple-touch-icon.png','favicon-32.png','icon-192.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(SHELL).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith('tp-shell-')&&k!==SHELL).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
 self.addEventListener('fetch',e=>{
