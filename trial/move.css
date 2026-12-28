@@ -1,0 +1,27 @@
+/* move.html only; the rest is page.css */
+main#move{max-width:720px;justify-content:flex-start}
+#move h1{font-size:30px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:0 2px 0 color-mix(in srgb,var(--ink) 12%,transparent),0 10px 28px rgba(0,0,0,.12);padding:24px 26px;display:grid;gap:12px}
+.side{display:flex;align-items:center;gap:14px;border-top:1px solid var(--line);padding-top:14px}
+.side>div{flex:1;min-width:0}
+.side h2{margin:0}
+.side.last{align-items:flex-start}
+.side.last .wide{display:grid;gap:10px;padding-top:4px}
+.n{flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;border:2px solid var(--line)}
+.tick{color:#1c7c3c;font-size:26px;font-weight:700}
+@media(prefers-color-scheme:dark){.tick{color:#7fd69a}}
+progress{width:100%;height:18px;accent-color:var(--blue)}
+#count{font-weight:600}
+#now{overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+tr.bad td{color:var(--warn);font-weight:600}
+#bad:empty{display:none}
+#bad{color:var(--warn);margin:0 0 8px;padding-left:20px}
+#do .wide{display:grid;gap:10px;width:100%}
+.box ol,.box ul{margin:0;padding-left:22px;display:grid;gap:8px}
+#againlist{list-style:none;padding:0}
+#againlist .ok{color:var(--soft)}
+a{color:var(--blue)}
+@media(max-width:520px){.side{flex-wrap:wrap}.side>button{width:100%}.box{padding:20px 16px}}

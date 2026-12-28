@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src https://www.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Move to another Google account</title>
+<link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="move.css">
+</head>
+<body>
+<main id="move">
+<section class="box">
+<h1>Move to another Google account</h1>
+<p class="warn test" hidden>Test: made-up data only.</p>
+<p>All of Teacher's Pet's data is copied from one Google Drive to another and compared, file by file. The old one is only read.</p>
+<p class="soft">First, on every other device: open Teacher's Pet, wait for "Saved", close it. Then make a backup file.</p>
+<div class="side"><span class="n" aria-hidden="true">1</span><div><h2>The account you move from</h2><p id="mail-a">Not signed in.</p></div><span id="ok-a" class="tick" hidden aria-label="Signed in">✓</span><button id="sign-a" disabled>Sign in</button></div>
+<div class="side"><span class="n" aria-hidden="true">2</span><div><h2>The account you move to</h2><p id="mail-b">Not signed in.</p></div><span id="ok-b" class="tick" hidden aria-label="Signed in">✓</span><button id="sign-b" disabled>Sign in</button></div>
+<div class="side last"><span class="n" aria-hidden="true">3</span><div class="wide"><h2>Copy and compare</h2>
+<p id="say" role="status"></p>
+<div id="bar" hidden><progress id="fill" max="100" value="0" aria-label="How far the copy is"></progress><p id="count"></p><p id="now" class="soft"></p></div>
+<div id="do" class="row"></div>
+<div id="table" hidden><ul id="bad"></ul><div class="scroll"><table id="rows"></table></div></div>
+</div></div>
+</section>
+
+<section id="next" class="box" hidden>
+<h2>Next</h2>
+<ol>
+<li>On the <a href="./">sign-in page</a>: More, Clear this device. Then sign in with the new account and open Teacher's Pet.</li>
+<li>Look around: your classes, a seating chart, a song, an open PDF, grades.</li>
+<li>All there? Come back here, sign in with both accounts, and tap the button below. Then clear every other device and sign in there with the new account.</li>
+</ol>
+<div class="row"><button id="later" hidden>Copy the changes too</button><button id="switch">Mark as moved…</button></div>
+<div id="switchask" hidden><p id="switchtext"></p><div class="row"><button id="switchno">Not yet</button><button id="switchyes" class="main">Yes, mark it as moved</button></div></div>
+</section>
+
+<section id="again" class="box" hidden>
+<h2>Choose these again</h2>
+<ul id="againlist"></ul>
+</section>
+
+<section id="back" class="box" hidden>
+<h2>Moved</h2>
+<p id="backsay"></p>
+<div class="row"><button id="takeback">Take it back…</button></div>
+<div id="backask" hidden><p>The old account can then be used again, as it was at the move. Work done in the new account since then is not in it: first save it as a file there (Control Room, Backup, Save a file), then open that file with the old account.</p>
+<div class="row"><button id="backno">Cancel</button><button id="backyes" class="main">Use the old account again</button></div></div>
+</section>
+<p class="soft"><a href="./">Back to the sign-in page</a></p>
+<footer>Teacher's Pet · Published: <span id="pub"></span> · © 2026 DadBot42</footer>
+</main>
+<script src="program.js"></script>
+<script src="move.js"></script>
+</body>
+</html>
